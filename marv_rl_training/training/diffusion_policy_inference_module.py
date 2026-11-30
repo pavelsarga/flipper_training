@@ -18,6 +18,12 @@ What differs from FtrPolicyInferenceModule, and why each piece is here:
   flipper sign convention, goal/velocity scaling). The "previous action" slot is the action
   executed on the previous control tick — what CrossingEnv.last_action holds when the
   chunked env hands back the observation at the end of a macro step.
+* Flipper-only policies (env_cfg_overrides.velocity_controller set, e.g. V-Gov) output the
+  4 flippers alone -- a T_p x 4 chunk -- while v comes from the speed controller and w from
+  the bearing law. Their observation still carries the 6-wide [v, w/track_ang_vel_max, fl,
+  fr, rl, rr] previous action (FtrEnv.last_action), with v and w what was COMMANDED. Here
+  that is the drive command the node passes in via set_drive_command() (the /cmd_vel
+  auto_ride sends), and infer_action() returns it in the v, w slots of its 6-D action.
 * The diffusion configs run flipper_control_mode: position — the flipper outputs are
   ABSOLUTE targets in [-1, 1] mapped onto the per-corner [low, high] limits, not the
   increments the PPO policies emit. flipper_joint_targets() does that map exactly as
@@ -54,7 +60,8 @@ class _MinimalChunkEnv:
     """Env stub exposing what DiffusionPolicyConfig.create reads: the flattened chunk action
     spec (T_p * A, as ActionChunkEnv declares it) and the per-frame observation."""
 
-    def __init__(self, num_actions: int, prediction_horizon: int, device: torch.device, encoder_opts: dict):
+    def __init__(self, num_actions: int, prediction_horizon: int, device: torch.device, encoder_opts: dict,
+                 obs_num_actions: int | None = None):
         self.batch_size = torch.Size([1])
         self.device = device
         self.action_spec = Bounded(
@@ -63,7 +70,8 @@ class _MinimalChunkEnv:
         # MarvRLFlatObservation sizes its prev_action slot from ftr_env.unwrapped.cfg.num_actions,
         # and falls back to action_spec without one -- which here is the whole T_p * A chunk, a
         # 48-wide slot instead of 6 that no checkpoint matches. Give it the per-step count.
-        self.ftr_env = SimpleNamespace(unwrapped=SimpleNamespace(cfg=SimpleNamespace(num_actions=num_actions)))
+        self.ftr_env = SimpleNamespace(unwrapped=SimpleNamespace(cfg=SimpleNamespace(
+            num_actions=num_actions if obs_num_actions is None else obs_num_actions)))
         self.observations = [MarvRLFlatObservation(env=self, encoder_opts=encoder_opts)]
 
 
@@ -102,8 +110,19 @@ class DiffusionPolicyInferenceModule(FtrPolicyInferenceModule):
             raise ValueError(f"execution_horizon {self.execution_horizon} not in [1, {self.prediction_horizon}]")
         self.flipper_control_mode = str(overrides.get("flipper_control_mode", "velocity"))
 
+        # --- flipper-only (FtrEnv: velocity_controller set) -----------------------------
+        vc = overrides.get("velocity_controller")
+        self.flipper_only = vc is not None
+        self.policy_full_action = self.flipper_only and str(vc.get("policy_actions", "flippers")) == "full"
+        # what the network emits per step; the observation's prev-action slot stays num_actions wide
+        self.policy_num_actions = 4 if self.flipper_only and not self.policy_full_action else num_actions
+        self.track_vel_max = float(overrides.get("track_vel_max", 0.7))          # FtrEnvCfg defaults
+        self.track_ang_vel_max = float(overrides.get("track_ang_vel_max", 1.0))
+        self._drive_cmd = torch.zeros(2, dtype=torch.float32, device=self.device)  # [v m/s, w rad/s]
+
         # --- policy -------------------------------------------------------------------
-        fake_env = _MinimalChunkEnv(num_actions, self.prediction_horizon, self.device, self.cfg.ftr_obs_encoder_opts)
+        fake_env = _MinimalChunkEnv(self.policy_num_actions, self.prediction_horizon, self.device,
+                                    self.cfg.ftr_obs_encoder_opts, obs_num_actions=num_actions)
         policy_cfg = self.cfg.policy_config(**self.cfg.policy_opts)
         if int(policy_cfg.history_len) != self.history_len:
             raise ValueError(f"policy_opts.history_len {policy_cfg.history_len} != history_len {self.history_len}")
@@ -149,6 +168,7 @@ class DiffusionPolicyInferenceModule(FtrPolicyInferenceModule):
         self.logger.info(
             f"DiffusionPolicyInferenceModule ready — T_o={self.history_len} T_p={self.prediction_horizon} "
             f"T_a={self.execution_horizon}, head={policy_cfg.head}, flipper_control_mode={self.flipper_control_mode}, "
+            f"flipper_only={self.flipper_only}{' (full action, v/w discarded)' if self.policy_full_action else ''}, "
             f"device={device}"
         )
 
@@ -158,6 +178,13 @@ class DiffusionPolicyInferenceModule(FtrPolicyInferenceModule):
         self._history.clear()
         self._chunk = None
         self._cursor = 0
+
+    def set_drive_command(self, v: float, w: float) -> None:
+        """Flipper-only policies: the drive command actually sent to the base (m/s, rad/s).
+        It fills the v, w slots of the returned action and so of the next observation's
+        previous action, as FtrEnv._flipper_only_actions does; ignored otherwise."""
+        self._drive_cmd[0] = float(np.clip(v, -self.track_vel_max, self.track_vel_max))
+        self._drive_cmd[1] = float(w) / self.track_ang_vel_max
 
     @property
     def chunk(self) -> np.ndarray | None:
@@ -202,9 +229,12 @@ class DiffusionPolicyInferenceModule(FtrPolicyInferenceModule):
             td = TensorDict({self._obs_history_key: self._obs_history(td[OBS_KEY])}, batch_size=[1], device=self.device)
             with set_exploration_type(ExplorationType.DETERMINISTIC), torch.inference_mode():
                 td = self.actor(td)
-            self._chunk = td["action"].reshape(self.prediction_horizon, self.num_actions).detach()
+            self._chunk = td["action"].reshape(self.prediction_horizon, self.policy_num_actions).detach()
             self._cursor = 0
         action = self._chunk[self._cursor]
+        if self.flipper_only:
+            # [v, w/track_ang_vel_max, flippers]: the commanded drive in place of (or ahead of) the policy's
+            action = torch.cat([self._drive_cmd, action[2:] if self.policy_full_action else action])
         self._cursor += 1
         self._prev_action = action.to(self.device).clone()
         return action.cpu().numpy()

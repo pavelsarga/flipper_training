@@ -272,6 +272,15 @@ class FlipperPolicyNode(Node):
             # uses the module's per-corner ROS-frame interval (via _flipper_limits_ros).
             self._ftr_joint_limit_rad = float(self.policy.joint_limit)
             self._ftr_limits_ros = np.asarray(self.policy.flipper_limits_ros, dtype=np.float64)
+            # Flipper-only policy (trained behind a speed controller, e.g. V-Gov): its observation
+            # carries the drive command it rode under. Here auto_ride + the speed source drive the
+            # base, so take it from the /cmd_vel they send (this node does not publish it).
+            if getattr(self.policy, "flipper_only", False):
+                if self.publish_cmd_vel:
+                    self.get_logger().warn("flipper-only policy with publish_cmd_vel:=true -- it would "
+                                           "echo the drive command back onto /cmd_vel")
+                self.create_subscription(Twist, "/cmd_vel", self._on_base_cmd_vel, 10)
+                self.get_logger().info("flipper-only policy: v, w of its previous-action input from /cmd_vel")
             # The plan is T_a consecutive control ticks at the training rate: a different
             # timer rate replays the same chunk faster or slower than it was trained for.
             _train_hz = 1.0 / (float(self.policy.cfg.get("sim_dt", 0.005)) * float(self.policy.cfg.get("decimation", 20)))
@@ -1104,6 +1113,9 @@ class FlipperPolicyNode(Node):
                 twist if self.publish_cmd_vel else None, flipper_velocities, "vel",
                 goal_vec_local=goal_vec_local, roll_deg=roll, pitch_deg=pitch)
 
+
+    def _on_base_cmd_vel(self, msg: Twist) -> None:
+        self.policy.set_drive_command(msg.linear.x, msg.angular.z)
 
     def _control_callback_no_goal(self, thetas: np.ndarray | None, quat: np.ndarray | None) -> None:
         """D3QN/CREPS control path: no goal vector, constant forward speed, absolute
