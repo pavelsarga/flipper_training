@@ -7,7 +7,7 @@ Configured by the trainer config's ``terrain_rotation`` dict (None = off):
 
 ```yaml
 terrain_rotation:
-  prefix: rot            # course names <prefix>_<k:03d>; k is parsed from the current terrain
+  prefix: rot            # courses are <prefix><run tag>_<k:03d> (see ``course_namespace``)
   pregen_fraction: 0.6   # start generating course k+1 at this retired fraction of course k
   min_frames: 500000     # never rotate earlier than this on one course (control-step frames)
   max_frames: 4000000    # always rotate by this, exhausted or not
@@ -36,6 +36,11 @@ Flow per course k:
    then ``advance()`` — training continues on the new course in the same process. Fallback: the
    trainer saves its checkpoint and exits ROTATE_EXIT_CODE, and the launcher
    (slurm/lib/train_common.sh, scripts/train_rotation.sh) relaunches with ``--terrain <next>``.
+
+Generated courses go to the terrain assets directory, which every run on the machine shares, and
+the generator deletes old ``<namespace>_*`` courses there. The namespace is therefore unique per
+run (prefix + SLURM job id) and stored in ``<run_root>/terrain_rotation/namespace.txt``, so
+respawns and resumed jobs keep it. Two jobs resumed from the *same* earlier run would share it.
 
 ``next_course.txt`` always names the course a relaunch must start on — the launchers read it before
 EVERY relaunch (crash respawns too), so a respawn after in-process swaps resumes on the current
@@ -87,6 +92,23 @@ def _generator_env() -> dict:
     return env
 
 
+def course_namespace(state_dir: Path, prefix: str, current_terrain: str) -> str:
+    """The name this run's courses are written under, persisted in ``state_dir``.
+
+    In order: what this run already chose (``namespace.txt``); the namespace of the rotated course
+    it is starting on (a run resumed without that file, or started before it existed); otherwise a
+    new ``<prefix><run tag>`` that no other run uses.
+    """
+    saved = state_dir / "namespace.txt"
+    if saved.is_file() and saved.read_text().strip():
+        return saved.read_text().strip()
+    m = re.fullmatch(rf"({re.escape(prefix)}\d*)_\d+", current_terrain)
+    tag = os.environ.get("SLURM_JOB_ID") or f"{int(time.time())}{os.getpid()}"
+    namespace = m.group(1) if m else f"{prefix}{tag}"
+    saved.write_text(namespace + "\n")
+    return namespace
+
+
 class TerrainRotation:
     def __init__(self, cfg: dict, run_root: Path, current_terrain: str, ftr_env, start_frames: int,
                  dr_spec: dict | None = None, log=print):
@@ -111,15 +133,17 @@ class TerrainRotation:
         self.dr_spec = dr_spec
         self.log = log
         self.terrain = current_terrain
-        m = re.fullmatch(rf"{re.escape(self.prefix)}_(\d+)", current_terrain)
-        self.index = int(m.group(1)) if m else -1  # a non-rotation start course (e.g. mixed_v3_straight) is index -1
         self.state_dir = Path(run_root) / "terrain_rotation"
         self.state_dir.mkdir(parents=True, exist_ok=True)
+        # from here on ``prefix`` is this run's own course namespace, not the configured one
+        self.prefix = course_namespace(self.state_dir, self.prefix, current_terrain)
+        m = re.fullmatch(rf"{re.escape(self.prefix)}_(\d+)", current_terrain)
+        self.index = int(m.group(1)) if m else -1  # a non-rotation start course (e.g. mixed_v3_straight) is index -1
         self.start_frames = int(start_frames)
         self.proc: subprocess.Popen | None = None
         self._gen_log = None
         self.next_course: str | None = None
-        self.log(f"[terrain_rotation] course {current_terrain} (index {self.index}); pregen at "
+        self.log(f"[terrain_rotation] course {current_terrain} (index {self.index}, namespace {self.prefix}); pregen at "
                  f"{self.pregen_fraction:.0%} retired, rotate when exhausted after >= {self.min_frames} frames "
                  f"(at most {self.max_frames}); state in {self.state_dir}")
         if self.llm_cfg is not None:
