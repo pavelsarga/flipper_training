@@ -14,6 +14,11 @@ terrain_rotation:
   keep: 3                # rotated courses kept on disk (each ~75 MB)
   generator_args: {}     # passed to ftr_terrain_gen.rotation as --key value (n_rows, repeats, margin, ...)
   in_process: true       # swap the course inside the running sim; false = always save + exit 76
+  llm:                    # LLM proposal channel (ftr_terrain_gen llm_client/llm_proposer); absent = off
+    model: deepseek-v4.1-flash
+    n_spec_tiles: 8       # ~this many of the course's tiles come from LLM-proposed specs
+    dr: true              # also propose domain-randomization range overrides (dr_overrides.json)
+    author: false         # let the LLM write new MeshObstacle classes (validated before use)
 ```
 
 The exhaustion signal comes from FtrEnv's spawn sampler (``env_cfg_overrides.spawn_sampler``),
@@ -51,7 +56,7 @@ ROTATE_EXIT_CODE = 76
 WS_ROOT = Path(__file__).resolve().parents[4]
 GEN_ROOT = WS_ROOT / "src" / "FTR-Bench-terrain-gen"
 ASSET_DIR = WS_ROOT / "src" / "FTR-Benchmark" / "ftr_envs" / "assets" / "terrain"
-_KNOWN = {"prefix", "pregen_fraction", "min_frames", "max_frames", "keep", "generator_args", "seed", "in_process"}
+_KNOWN = {"prefix", "pregen_fraction", "min_frames", "max_frames", "keep", "generator_args", "seed", "in_process", "llm"}
 
 
 def _generator_env() -> dict:
@@ -98,6 +103,9 @@ class TerrainRotation:
         self.keep = int(cfg.get("keep", 3))
         self.seed = int(cfg.get("seed", 0))
         self.in_process = bool(cfg.get("in_process", True))
+        self.llm_cfg = cfg.get("llm")
+        if self.llm_cfg is not None and not isinstance(self.llm_cfg, dict):
+            raise ValueError("terrain_rotation.llm must be a dict (ftr_terrain_gen --llm-config keys)")
         self.generator_args = dict(cfg.get("generator_args") or {})
         self.env = ftr_env
         self.dr_spec = dr_spec
@@ -114,6 +122,11 @@ class TerrainRotation:
         self.log(f"[terrain_rotation] course {current_terrain} (index {self.index}); pregen at "
                  f"{self.pregen_fraction:.0%} retired, rotate when exhausted after >= {self.min_frames} frames "
                  f"(at most {self.max_frames}); state in {self.state_dir}")
+        if self.llm_cfg is not None:
+            _key = os.environ.get("EINFRA_API_KEY") or (Path.home() / ".config" / "e-infra" / "api_key").is_file()
+            self.log(f"[terrain_rotation] LLM channel on (model {self.llm_cfg.get('model', 'deepseek-v4.1-flash')}, "
+                     f"author={'on' if self.llm_cfg.get('author') else 'off'}, dr={'on' if self.llm_cfg.get('dr', True) else 'off'})"
+                     + ("" if _key else "; WARNING: no EINFRA_API_KEY / ~/.config/e-infra/api_key — proposals will fail"))
 
     # ------------------------------------------------------------------
     def _next_name(self) -> str:
@@ -131,6 +144,8 @@ class TerrainRotation:
             cmd += ["--dr-spec", json.dumps(self.dr_spec)]
         for k, v in self.generator_args.items():
             cmd += [f"--{k.replace('_', '-')}", str(v)]
+        if self.llm_cfg is not None:
+            cmd += ["--llm-config", json.dumps(self.llm_cfg)]
         env = _generator_env()
         self._gen_log = open(self.state_dir / f"generate_{self._next_name()}.log", "w")
         self.proc = subprocess.Popen(cmd, cwd=str(GEN_ROOT), env=env, stdout=self._gen_log, stderr=subprocess.STDOUT,

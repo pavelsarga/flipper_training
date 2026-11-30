@@ -697,16 +697,22 @@ class FtrDiffusionTrainer:
         # ---- resume optimizer / schedulers / counters (needs all of the above to exist) ----
         self._restore_training_state()
 
+        # ---- domain-randomization overrides proposed for this run ----------------------------------
+        # Applied AFTER the checkpoint's ranges/limits are restored, so a proposer decision recorded
+        # on disk wins over what the checkpoint carried, and before the rotation object is built,
+        # whose dr_spec is read from the live (post-override) specs.
+        self._dr_overrides_path = self.run_logger.run_root / "terrain_rotation" / "dr_overrides.json"
+        self._dr_overrides_mtime = None
+        self._apply_dr_overrides()
+
         # ---- terrain rotation (needs the restored frame counter: frames on THIS course start here) ----
         self.terrain_rotation = None
         if self.config.terrain_rotation:
-            _ov = self.config.env_cfg_overrides
-            _ov = OmegaConf.to_container(_ov, resolve=True) if OmegaConf.is_config(_ov) else dict(_ov or {})
             _rot = self.config.terrain_rotation
             _rot = OmegaConf.to_container(_rot, resolve=True) if OmegaConf.is_config(_rot) else dict(_rot)
             self.terrain_rotation = TerrainRotation(
                 _rot, self.run_logger.run_root, self.config.terrain, self.ftr_torchrl_env.ftr_env.unwrapped,
-                start_frames=getattr(self, "resume_frames", None) or 0, dr_spec=_ov.get("domain_randomization"),
+                start_frames=getattr(self, "resume_frames", None) or 0, dr_spec=self._live_dr_spec(),
                 log=self.term_logger.info,
             )
 
@@ -801,6 +807,74 @@ class FtrDiffusionTrainer:
             out.update(self.terrain_rotation.stats())
         return out
 
+    def _domain_randomizer(self):
+        return getattr(self.ftr_torchrl_env.ftr_env.unwrapped, "_dr", None)
+
+    def _live_dr_spec(self) -> dict | None:
+        """env_cfg_overrides.domain_randomization rebuilt from the LIVE randomizer specs.
+
+        The course generator plans against this (feasibility.best_case_robot reads
+        flipper_up_deg / friction_scale), so it has to carry the current ADR ranges and outer
+        limits — after ADR moves and dr_overrides.json — rather than the config text, which goes
+        stale from the second course on.
+        """
+        dr = self._domain_randomizer()
+        if dr is None:
+            return None
+        spec: dict = {}
+        for key, s in dr.specs.items():
+            val = ({"nominal": s.nominal, "limits": [s.limit_lo, s.limit_hi], "range": [s.lo, s.hi]}
+                   if s.adr else {"range": [s.lo, s.hi]})
+            if s.log:
+                val["log"] = True
+            if key.startswith("friction_scale."):
+                spec.setdefault("friction_scale", {})[key.split(".", 1)[1]] = val
+            else:
+                spec[key] = val
+        return spec
+
+    def _apply_dr_overrides(self) -> None:
+        """Apply <run_root>/terrain_rotation/dr_overrides.json when it changed since the last read.
+
+        Written by the course generator (the curriculum proposer) and re-read only on an mtime
+        change, i.e. once per generated course. The file holds either the list of
+        {"key", "limit_lo", "limit_hi", "set_range", "reason"} entries, or the generator's
+        {"index", "overrides"} envelope. DomainRandomizer.apply_overrides validates and reports.
+        """
+        dr = self._domain_randomizer()
+        if dr is None:
+            return
+        try:
+            mtime = self._dr_overrides_path.stat().st_mtime_ns
+        except FileNotFoundError:
+            return
+        except OSError as e:
+            self.term_logger.warning(f"DR overrides: cannot stat {self._dr_overrides_path}: {e}")
+            return
+        if mtime == self._dr_overrides_mtime:
+            return
+        try:
+            overrides = json.loads(self._dr_overrides_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as e:
+            self._dr_overrides_mtime = mtime  # a corrupt file is not retried every iteration
+            self.term_logger.warning(f"DR overrides: cannot read {self._dr_overrides_path}: {e}")
+            return
+        self._dr_overrides_mtime = mtime
+        if isinstance(overrides, dict):  # rotation.py writes {"index": k, "overrides": [...]}
+            overrides = overrides.get("overrides")
+        if not isinstance(overrides, list):
+            self.term_logger.warning(f"DR overrides: {self._dr_overrides_path} holds neither a list nor "
+                                     "an {index, overrides} envelope — ignored")
+            return
+        report = dr.apply_overrides(overrides)
+        applied = 0
+        for row in report:
+            if row["applied"]:
+                applied += 1
+            else:
+                self.term_logger.warning(f"DR override rejected: {row['key']}: {row['error']}")
+        self.term_logger.info(f"DR overrides: {applied}/{len(report)} applied from {self._dr_overrides_path}")
+
     def _swap_course(self, total_collected_frames: int) -> bool:
         """Swap the next course into the running sim and restart collection on it (no relaunch).
         False = the swap failed before the stage was touched or the env cannot swap: the caller
@@ -820,6 +894,7 @@ class FtrDiffusionTrainer:
         self.config.terrain = name
         self.collector.reset()  # every robot respawns on the new course; history/step counters restart
         self.terrain_rotation.advance(total_collected_frames)
+        self._apply_dr_overrides()  # the generator may have written the next course's decisions
         self.term_logger.info(f"Terrain rotation: swapped to {name} in-process at {total_collected_frames} frames "
                               f"(stage {t['stage_s']:.1f} s, physics {t['physics_s']:.1f} s).")
         return True
@@ -1417,10 +1492,13 @@ class FtrDiffusionTrainer:
             log.update(self._poll_validation_eval())
             self.run_logger.log_data(log, total_collected_frames)
             # no rotation on the last iteration: nothing would train on the new course
-            if (self.terrain_rotation is not None and total_collected_frames < _pbar_total
-                    and self.terrain_rotation.step(total_collected_frames)):
-                if not (self.terrain_rotation.in_process and self._swap_course(total_collected_frames)):
-                    self._rotate_and_exit(effective_i, total_collected_frames)
+            if self.terrain_rotation is not None and total_collected_frames < _pbar_total:
+                # the generator plans against the robot envelope current when it starts
+                self._apply_dr_overrides()
+                self.terrain_rotation.dr_spec = self._live_dr_spec()
+                if self.terrain_rotation.step(total_collected_frames):
+                    if not (self.terrain_rotation.in_process and self._swap_course(total_collected_frames)):
+                        self._rotate_and_exit(effective_i, total_collected_frames)
 
         # Name the final checkpoint by the CUMULATIVE frame count, not config.total_frames.
         # They are the same on a fresh run, but on a cross-job resume config.total_frames is
