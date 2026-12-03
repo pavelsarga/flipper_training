@@ -63,6 +63,11 @@ class FtrTorchRLEnv(EnvBase):
         self._tq_n: int = 0
         self._tq_success_sum: float = 0.0
         self._tq_success_n: int = 0
+        # NESM flip margin (cm) of finished episodes (extras["nesm_margin_episode"] / "..._min_episode",
+        # only set by the nesm_margin module): sum/count of the episode mean, and the worst step.
+        self._nesm_sum: float = 0.0
+        self._nesm_min_sum: float = 0.0
+        self._nesm_n: int = 0
 
         # Per-robot tracking (disabled by default; activate via enable_per_env_tracking())
         self._per_env_tracking: bool = False
@@ -198,6 +203,15 @@ class FtrTorchRLEnv(EnvBase):
                 if "explosion" in _info:
                     self._term_explosion += _info["explosion"].long().sum().item()
 
+                nesm_ep = _info.get("nesm_margin_episode", None)
+                if nesm_ep is not None:
+                    nesm_ep = nesm_ep.to(self.device)
+                    has_nesm = ~torch.isnan(nesm_ep)
+                    if has_nesm.any():
+                        self._nesm_sum += nesm_ep[has_nesm].sum().item()
+                        self._nesm_min_sum += _info["nesm_margin_min_episode"].to(self.device)[has_nesm].sum().item()
+                        self._nesm_n += int(has_nesm.sum().item())
+
                 tq_ep = _info.get("tq_episode", None)
                 if tq_ep is not None:
                     tq_ep = tq_ep.to(self.device)
@@ -306,6 +320,12 @@ class FtrTorchRLEnv(EnvBase):
             result["env/tq_episode"] = self._tq_sum / self._tq_n
             result["env/tq_success"] = (self._tq_success_sum / self._tq_success_n) if self._tq_success_n else 0.0
             result["env/tq_scored"] = self._tq_success_sum / self._tq_n
+        if self._nesm_n > 0:
+            # mean over finished episodes of the episode-mean margin, and of the episode's worst step
+            result["env/nesm_margin_episode"] = self._nesm_sum / self._nesm_n
+            result["env/nesm_margin_min_episode"] = self._nesm_min_sum / self._nesm_n
+        self._nesm_sum = self._nesm_min_sum = 0.0
+        self._nesm_n = 0
         self._term_success = self._term_failure = self._term_explosion = self._term_total = 0
         self._tq_sum = self._tq_success_sum = 0.0
         self._tq_n = self._tq_success_n = 0

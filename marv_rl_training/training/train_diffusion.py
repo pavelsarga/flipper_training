@@ -377,7 +377,8 @@ class FtrDiffusionConfig:
 
 _PR_SET_PDEATHSIG = 1
 _libc_prctl = ctypes.CDLL("libc.so.6", use_errno=True).prctl
-_VAL_KEYS = ("success_rate", "failure_rate", "explosion_rate", "tq_episode", "tq_success", "tq_scored", "mean_step_reward")
+_VAL_KEYS = ("success_rate", "failure_rate", "explosion_rate", "tq_episode", "tq_success", "tq_scored", "mean_step_reward",
+             "nesm_margin_episode", "nesm_margin_min_episode")  # the NESM ones are NaN when the metric is off
 
 
 def _die_with_parent() -> None:
@@ -1553,6 +1554,7 @@ class FtrDiffusionTrainer:
         self._val_meta = {
             "frames": frames, "out_dir": out_dir, "log_f": log_f, "start": time.monotonic(),
             "train_sr": train_eval.get("eval/success_rate", math.nan), "train_tq": train_eval.get("eval/tq_episode", math.nan),
+            "train_nesm": train_eval.get("eval/nesm_margin_episode", math.nan),
         }
         self.term_logger.info(f"Validation eval of frame {frames} on '{cfg['terrain']}' started (pid {self._val_proc.pid}) → {out_dir}")
 
@@ -1585,11 +1587,18 @@ class FtrDiffusionTrainer:
         out["val/checkpoint_frames"] = meta["frames"]
         out["val/train_success_rate"] = meta["train_sr"]
         out["val/train_tq_episode"] = meta["train_tq"]
+        out["val/train_nesm_margin_episode"] = meta["train_nesm"]
+        out["val/nesm_margin_episode_gap"] = meta["train_nesm"] - out["val/nesm_margin_episode"]
         out["val/success_rate_gap"] = meta["train_sr"] - out["val/success_rate"]
         out["val/tq_episode_gap"] = meta["train_tq"] - out["val/tq_episode"]
+        # TQ and the NESM flip margin are separate metrics and separate fields; the margin part is
+        # dropped when the run did not report one (NESM metric off or unsupported on this setup).
+        stab = f"TQ {out['val/tq_episode']:.3f} (train {meta['train_tq']:.3f})"
+        if not math.isnan(out["val/nesm_margin_episode"]):
+            stab += (f"; NESM margin {out['val/nesm_margin_episode']:.2f} cm, worst step "
+                     f"{out['val/nesm_margin_min_episode']:.2f} cm (train {meta['train_nesm']:.2f} cm)")
         self.term_logger.info(
-            f"Validation eval of frame {meta['frames']}: SR {out['val/success_rate']:.3f} (train {meta['train_sr']:.3f}), "
-            f"TQ {out['val/tq_episode']:.3f} (train {meta['train_tq']:.3f})"
+            f"Validation eval of frame {meta['frames']}: SR {out['val/success_rate']:.3f} (train {meta['train_sr']:.3f}), {stab}"
         )
         return out
 
