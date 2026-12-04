@@ -462,7 +462,13 @@ def run_tracked_rollout(
     truncated_count_gpu  = torch.zeros(1, device=device)
     n_steps = 0
 
-    with set_exploration_type(ExplorationType.DETERMINISTIC), torch.inference_mode():
+    # no_grad, NOT inference_mode: the trainers run this mid-training on the very env they keep
+    # training on. Every state tensor the sim rebuilds here -- Isaac Lab's root-state buffers, the
+    # randomizer's delay buffer, V-Gov's state -- would otherwise come out an inference tensor, and
+    # the next in-place write outside inference mode fails. A training step normally rebuilds them
+    # first, but a terrain-rotation swap right after an eval resets the robots before any step:
+    # jobs 12124117/12124118/12129502 died there ("Inplace update to inference tensor").
+    with set_exploration_type(ExplorationType.DETERMINISTIC), torch.no_grad():
         td = env.reset()
         for _ in range(max_steps):
             # ── Online obs stats update (no list accumulation) ──────────────
