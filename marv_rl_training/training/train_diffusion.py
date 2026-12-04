@@ -68,6 +68,7 @@ import ctypes
 import json
 import contextlib
 import math
+import os
 import signal
 import subprocess
 import sys
@@ -119,6 +120,7 @@ from marv_rl_training.training.eval_data import (
 from marv_rl_training.utils.cfg_schedulers import SlowStartCoefScheduler, SRGatedCoefScheduler, _make_cfg_scheduler
 from marv_rl_training.utils.logutils import RunLogger, get_terminal_logger
 from marv_rl_training.training.terrain_rotation import ROTATE_EXIT_CODE, TerrainRotation
+from marv_rl_training.training.gpu_gate import GpuGate
 from marv_rl_training.utils.torch_utils import seed_all, set_device
 
 
@@ -694,6 +696,10 @@ class FtrDiffusionTrainer:
         self._val_proc: subprocess.Popen | None = None
         self._val_meta: dict = {}
         self._last_eval_log: dict[str, float] = {}
+        # Overlap gate: the validation runs beside training only when both fit on the card; the
+        # job-level state file keeps the measured validation footprint across respawns.
+        self._gpu_gate = GpuGate(self.run_logger.logpath.parent / "gpu_gate.json")
+        self._held_val: dict[str, float] = {}  # metrics of a validation run blocking (not overlapped)
 
         # ---- resume optimizer / schedulers / counters (needs all of the above to exist) ----
         self._restore_training_state()
@@ -1549,6 +1555,18 @@ class FtrDiffusionTrainer:
             "--output_dir", str(out_dir), "--eval_id", f"val_{frames}", "--results_json", str(out_dir / "results.json"),
             "--headless",
         ]
+        # Optional PhysX buffer knobs for the eval (eval_diffusion.py); absent = its defaults.
+        for key, flag in (("physx_gpu_heap_gib", "--physx_gpu_heap_gib"),
+                          ("physx_gpu_temp_gib", "--physx_gpu_temp_gib"),
+                          ("physx_agg_pairs_pow", "--physx_agg_pairs_pow")):
+            if cfg.get(key) is not None:
+                cmd += [flag, str(cfg[key])]
+        overlap = self._gpu_gate.can_overlap(os.getpid())
+        if not overlap:
+            self.term_logger.info(
+                f"GPU gate: training {self._gpu_gate.train_peak_mib} MiB + validation estimate "
+                f"{self._gpu_gate.val_estimate_mib} MiB + margin does not fit the card "
+                f"({self._gpu_gate.decisions[-1]['total_mib']} MiB): validation of frame {frames} runs alone, training waits")
         log_f = open(out_dir / "eval.log", "w")
         self._val_proc = subprocess.Popen(cmd, stdout=log_f, stderr=subprocess.STDOUT, preexec_fn=_die_with_parent)
         self._val_meta = {
@@ -1557,16 +1575,22 @@ class FtrDiffusionTrainer:
             "train_nesm": train_eval.get("eval/nesm_margin_episode", math.nan),
         }
         self.term_logger.info(f"Validation eval of frame {frames} on '{cfg['terrain']}' started (pid {self._val_proc.pid}) → {out_dir}")
+        if not overlap:
+            self._held_val = self._poll_validation_eval(wait=True)
 
     def _poll_validation_eval(self, wait: bool = False) -> dict[str, float]:
         """val/* metrics of the validation eval once it has finished, else {}. Always the same
         key set, since RunLogger truncates a CSV whose columns change."""
+        if self._held_val:  # a blocking validation that already finished: hand its metrics over once
+            out, self._held_val = self._held_val, {}
+            return out
         if self._val_proc is None:
             return {}
         meta = self._val_meta
         remaining = self.config.validation_eval.get("timeout_s", 3600) - (time.monotonic() - meta["start"])
         if self._val_proc.poll() is None:
             if remaining > 0 and not wait:
+                self._gpu_gate.observe_val(self._val_proc.pid)
                 return {}
             try:
                 self._val_proc.wait(timeout=max(remaining, 0))
@@ -1574,8 +1598,10 @@ class FtrDiffusionTrainer:
                 self._val_proc.kill()
                 self._val_proc.wait()
                 self.term_logger.warning(f"Validation eval of frame {meta['frames']} timed out and was killed.")
+        self._gpu_gate.observe_val(self._val_proc.pid)  # last sample before the process exits
         proc, self._val_proc = self._val_proc, None
         meta["log_f"].close()
+        self._gpu_gate.finish_val()
         res_path = meta["out_dir"] / "results.json"
         if not res_path.exists():
             self.term_logger.warning(

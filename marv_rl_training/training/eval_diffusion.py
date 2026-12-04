@@ -94,6 +94,19 @@ parser.add_argument(
     "yaw, measured / commanded v, done, episode index for every robot).",
 )
 parser.add_argument(
+    "--physx_gpu_heap_gib", type=float, default=None,
+    help="PhysX GPU heap capacity in GiB (default: the training config's). The holdout validation "
+         "runs beside training on the same card; smaller buffers leave it more room.",
+)
+parser.add_argument(
+    "--physx_gpu_temp_gib", type=float, default=None,
+    help="PhysX GPU temp buffer capacity in GiB (default: the training config's).",
+)
+parser.add_argument(
+    "--physx_agg_pairs_pow", type=int, default=None,
+    help="log2 of gpu_total_aggregate_pairs_capacity (default: the FTR-Benchmark default).",
+)
+parser.add_argument(
     "--print_actions", action="store_true",
     help="Print the policy's action vector each step for env 0. Requires num_envs=1.",
 )
@@ -721,6 +734,13 @@ if __name__ == "__main__":
         env_cfg.sim.physx.gpu_collision_stack_size = 2 ** 22
     elif _cfg.num_robots > 512:
         env_cfg.sim.physx.gpu_found_lost_aggregate_pairs_capacity = 2 ** 27
+    # Optional buffer overrides (validation runs share the card with training).
+    if args.physx_gpu_heap_gib is not None:
+        env_cfg.sim.physx.gpu_heap_capacity = int(args.physx_gpu_heap_gib * 2 ** 30)
+    if args.physx_gpu_temp_gib is not None:
+        env_cfg.sim.physx.gpu_temp_buffer_capacity = int(args.physx_gpu_temp_gib * 2 ** 30)
+    if args.physx_agg_pairs_pow is not None:
+        env_cfg.sim.physx.gpu_total_aggregate_pairs_capacity = 2 ** args.physx_agg_pairs_pow
     for k, v in (_cfg.env_cfg_overrides or {}).items():
         setattr(env_cfg, k, v)
 
