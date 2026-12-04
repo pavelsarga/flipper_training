@@ -1562,6 +1562,10 @@ class FtrDiffusionTrainer:
             if cfg.get(key) is not None:
                 cmd += [flag, str(cfg[key])]
         overlap = self._gpu_gate.can_overlap(os.getpid())
+        if overlap:
+            self.term_logger.info(
+                f"GPU gate: overlap OK (training {self._gpu_gate.train_peak_mib} MiB, validation estimate "
+                f"{self._gpu_gate.val_estimate_mib} MiB, card {self._gpu_gate.decisions[-1]['total_mib']} MiB)")
         if not overlap:
             self.term_logger.info(
                 f"GPU gate: training {self._gpu_gate.train_peak_mib} MiB + validation estimate "
@@ -1593,7 +1597,13 @@ class FtrDiffusionTrainer:
                 self._gpu_gate.observe_val(self._val_proc.pid)
                 return {}
             try:
-                self._val_proc.wait(timeout=max(remaining, 0))
+                # wait in short slices so the validation's GPU footprint is sampled while it runs
+                deadline = time.monotonic() + max(remaining, 0)
+                while self._val_proc.poll() is None:
+                    self._gpu_gate.observe_val(self._val_proc.pid)
+                    if time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(self._val_proc.args, max(remaining, 0))
+                    time.sleep(min(30.0, max(deadline - time.monotonic(), 0.0)) or 0.01)
             except subprocess.TimeoutExpired:
                 self._val_proc.kill()
                 self._val_proc.wait()
