@@ -7,13 +7,13 @@ from omni.isaac.lab.app import AppLauncher
 parser = argparse.ArgumentParser(
     description="Optuna study for the receding-horizon (Phase 1) policy — one trial per process."
 )
-parser.add_argument("--train_config", "-t", type=str, required=True, help="Base diffusion train config YAML.")
+parser.add_argument("--train_config", "-t", type=str, required=True, help="Base sequence-policy train config YAML.")
 parser.add_argument("--optuna_config", "-o", type=str, required=True, help="Search-space YAML (see configs/optuna/).")
 parser.add_argument("--num_envs", type=int, default=None, help="Override num_robots in the train config.")
 parser.add_argument(
     "--task_id", type=int, default=None,
     help="Grid point to train (sampler: grid). Defaults to SLURM_ARRAY_TASK_ID; the sbatch passes it "
-         "explicitly because it hides the array variables from this process (see slurm/optuna_diffusion.sbatch).",
+         "explicitly because it hides the array variables from this process (see slurm/optuna_sequence.sbatch).",
 )
 AppLauncher.add_app_launcher_args(parser)
 args, unknown_args = parser.parse_known_args()
@@ -38,10 +38,10 @@ import marv_rl_training  # registers OmegaConf resolvers
 from marv_rl_training import ROOT
 from marv_rl_training.training.env_setup import build_ftr_gym_env, import_ftr_tasks, require_cuda
 from marv_rl_training.training.horizon_grid import grid_points, point_for_task
-from marv_rl_training.training.train_diffusion import FtrDiffusionConfig, FtrDiffusionTrainer
+from marv_rl_training.training.train_sequence import FtrSequenceConfig, FtrSequenceTrainer
 from marv_rl_training.utils.logutils import RunLogger, get_terminal_logger
 
-TERM_LOGGER = get_terminal_logger("optuna_diffusion")
+TERM_LOGGER = get_terminal_logger("optuna_sequence")
 
 
 # ============================================================
@@ -49,7 +49,7 @@ TERM_LOGGER = get_terminal_logger("optuna_diffusion")
 # ============================================================
 
 @dataclass
-class OptunaDiffusionConfig:
+class OptunaSequenceConfig:
     """Mirror of optuna_train_ftr.OptunaFtrConfig plus the fields this runner needs.
 
     sampler:      "grid" — the explicit array-task -> grid-point mapping of horizon_grid.py,
@@ -147,21 +147,21 @@ def _storage_url() -> str:
 # BLOCK 4 — Objective (one trial = create env + train + close env)
 # ============================================================
 
-def objective(trial: optuna.Trial, base_config, optuna_cfg: OptunaDiffusionConfig) -> tuple[float, ...]:
+def objective(trial: optuna.Trial, base_config, optuna_cfg: OptunaSequenceConfig) -> tuple[float, ...]:
     params = define_search_space(trial, optuna_cfg.optuna_keys, optuna_cfg.optuna_types, optuna_cfg.optuna_values)
     TERM_LOGGER.info(f"Trial {trial.number} — parameters:")
     for k, v in params.items():
         TERM_LOGGER.info(f"  {k} = {v}")
     dotlist = [f"{k}={v}" for k, v in params.items()]
     updated_config = OmegaConf.merge(base_config, OmegaConf.from_dotlist(dotlist))
-    trial_cfg = FtrDiffusionConfig(**updated_config)
+    trial_cfg = FtrSequenceConfig(**updated_config)
 
-    # Same env construction as train_diffusion.py, per trial: the grid's execution_horizon and
+    # Same env construction as train_sequence.py, per trial: the grid's execution_horizon and
     # history_len only touch the trainer, but prediction_horizon changes the action spec the
     # chunked env exposes, so nothing about the env can be shared across trials.
     ftr_gym_env = build_ftr_gym_env(trial_cfg, physx_autotune="full")
     try:
-        trainer = FtrDiffusionTrainer(updated_config, ftr_gym_env, optuna_trial=trial)
+        trainer = FtrSequenceTrainer(updated_config, ftr_gym_env, optuna_trial=trial)
         metrics = trainer.train()
     except optuna.TrialPruned:
         ftr_gym_env.close()
@@ -170,7 +170,7 @@ def objective(trial: optuna.Trial, base_config, optuna_cfg: OptunaDiffusionConfi
         traceback.print_exception(e)
         if "CUDA error" in str(e) or "CUDA out of memory" in str(e):
             # The CUDA context is dead: env.close() and Isaac Sim's atexit handlers deadlock.
-            # Mark FAIL, then exit 75 so slurm/optuna_diffusion.sbatch respawns this task; it
+            # Mark FAIL, then exit 75 so slurm/optuna_sequence.sbatch respawns this task; it
             # comes back with the same --task_id, i.e. the same grid point, and the trainer
             # resumes from the checkpoints in this job's attempt_N directories.
             _mark_trial_failed(trial, "CUDA crash")
@@ -205,7 +205,7 @@ def objective(trial: optuna.Trial, base_config, optuna_cfg: OptunaDiffusionConfi
 # BLOCK 5 — Study runner
 # ============================================================
 
-def _resolve_storage(optuna_cfg: OptunaDiffusionConfig) -> RDBStorage:
+def _resolve_storage(optuna_cfg: OptunaSequenceConfig) -> RDBStorage:
     global _STORAGE_URL
     if optuna_cfg.storage_url:
         conn_str = str(optuna_cfg.storage_url)
@@ -244,7 +244,7 @@ def _resolve_storage(optuna_cfg: OptunaDiffusionConfig) -> RDBStorage:
     return storage
 
 
-def _make_sampler(optuna_cfg: OptunaDiffusionConfig, task_id: int | None, optuna_config_path: str):
+def _make_sampler(optuna_cfg: OptunaSequenceConfig, task_id: int | None, optuna_config_path: str):
     if optuna_cfg.sampler == "grid":
         if task_id is None:
             raise ValueError("sampler: grid needs --task_id (or SLURM_ARRAY_TASK_ID) to pick the grid point")
@@ -261,7 +261,7 @@ def _make_sampler(optuna_cfg: OptunaDiffusionConfig, task_id: int | None, optuna
     raise ValueError(f"sampler must be 'grid' or 'tpe', got {optuna_cfg.sampler!r}")
 
 
-def perform_study(optuna_cfg: OptunaDiffusionConfig, train_config, task_id: int | None, optuna_config_path: str) -> None:
+def perform_study(optuna_cfg: OptunaSequenceConfig, train_config, task_id: int | None, optuna_config_path: str) -> None:
     storage = _resolve_storage(optuna_cfg)
     os.environ["CUDA_VISIBLE_DEVICES"] = str(optuna_cfg.gpu)
     train_config["device"] = "cuda:0"
@@ -322,10 +322,10 @@ if __name__ == "__main__":
         optuna_cfg_raw = OmegaConf.load(args.optuna_config)
         if unknown_args:
             optuna_cfg_raw = OmegaConf.merge(optuna_cfg_raw, OmegaConf.from_dotlist(unknown_args))
-        optuna_cfg = OptunaDiffusionConfig(**optuna_cfg_raw)
+        optuna_cfg = OptunaSequenceConfig(**optuna_cfg_raw)
 
         # On a respawn the sbatch has made this task look like a single SLURM job, so the
-        # previous attempt's config.yaml is found the same way train_diffusion.py finds it. It
+        # previous attempt's config.yaml is found the same way train_sequence.py finds it. It
         # already carries the grid point (the trainer saved the merged config), and the point
         # is re-applied on top anyway — the resume must train the parameters the checkpoint was
         # trained with, not whatever the base config on disk says today.

@@ -148,7 +148,7 @@ from marv_rl_training.training.eval_data import (
     save_eval_csvs,
     tile_sweep_spawns,
 )
-from marv_rl_training.training.train_diffusion import FtrDiffusionConfig
+from marv_rl_training.training.train_sequence import FtrSequenceConfig
 from marv_rl_training.utils.logutils import get_terminal_logger
 from marv_rl_training.utils.torch_utils import seed_all, set_device
 
@@ -417,13 +417,13 @@ def run_eval(
     tile_sweep: bool = False,
     save_trajectories: bool = False,
 ) -> dict[str, float]:
-    cfg = FtrDiffusionConfig(**raw_cfg)
+    cfg = FtrSequenceConfig(**raw_cfg)
     device = set_device(cfg.device)
     seed_all(cfg.seed)
     logger.info(f"Seed: {cfg.seed}  (random ✓  numpy ✓  torch ✓  cuda ✓)")
 
     # Build TorchRL env + transforms + policy (mirrors FtrPPOTrainer.__init__)
-    # Same wrapping as FtrDiffusionTrainer: one step here is T_a control steps, and the
+    # Same wrapping as FtrSequenceTrainer: one step here is T_a control steps, and the
     # policy reads the CatFrames observation window rather than the raw observation.
     # Evaluating a chunked policy through the un-chunked env would fail on the action spec
     # (T_p x A, not A) and on the missing obs_history key.
@@ -637,7 +637,7 @@ if __name__ == "__main__":
     if not saved_cfg_path.exists():
         # RunLogger writes config.yaml, but a run directory copied out of logs/ (or an
         # experiments/ snapshot) may carry only the original config under its own name.
-        alts = sorted(run_dir.glob("*diffusion*.yaml")) + sorted(run_dir.glob("marv_config*.yaml"))
+        alts = sorted(run_dir.glob("*sequence*.yaml")) + sorted(run_dir.glob("*diffusion*.yaml")) + sorted(run_dir.glob("marv_config*.yaml"))
         if not alts:
             raise FileNotFoundError(
                 f"No config.yaml (or marv_config*.yaml) found in {run_dir}"
@@ -681,8 +681,8 @@ if __name__ == "__main__":
 
     max_steps = args.max_steps if args.max_steps is not None else raw_cfg.get("max_eval_steps", 0)
 
-    # Build FtrDiffusionConfig just to read task/terrain/env fields for gymnasium.make
-    _cfg = FtrDiffusionConfig(**raw_cfg)
+    # Build FtrSequenceConfig just to read task/terrain/env fields for gymnasium.make
+    _cfg = FtrSequenceConfig(**raw_cfg)
 
     spec = gymnasium.spec(_cfg.task)
     _env_cfg_entry = spec.kwargs.get("env_cfg_entry_point", "")

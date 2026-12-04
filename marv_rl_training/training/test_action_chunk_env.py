@@ -4,7 +4,7 @@ No Isaac Sim, no GPU — the inner env is a fake that records what it was asked 
 
     PYTHONPATH=src/flipper_training python -m marv_rl_training.training.test_action_chunk_env
 
-Covers the parts of docs/diffusion_policy/01_action_chunking.md that are easy to get
+Covers the parts of docs/sequence_policy/01_action_chunking.md that are easy to get
 silently wrong: the number of inner steps per macro step, the chunk memory layout, the
 discounted reward sum, done/explosion OR-ing, the neutral action after a mid-chunk
 termination, T_a=1 equivalence with the un-chunked env, and CatFrames' per-row reset.

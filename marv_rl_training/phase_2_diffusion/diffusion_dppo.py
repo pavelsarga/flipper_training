@@ -32,6 +32,7 @@ from the sampling sigma floor (`min_sampling_std` on the schedule) instead.
 from __future__ import annotations
 
 import contextlib
+import math
 from dataclasses import dataclass, field
 
 import torch
@@ -41,14 +42,32 @@ from tensordict.nn import TensorDictModuleBase
 from torchrl.objectives import ClipPPOLoss
 
 from marv_rl_training.policies import PolicyConfig
-from marv_rl_training.policies.diffusion_policy import ConditionalUnet1D, ObsHistoryEncoder, SinusoidalPosEmb
-from marv_rl_training.policies.diffusion_schedule import DiffusionSchedule
+from marv_rl_training.policies.sequence_policy import ConditionalUnet1D, ObsHistoryEncoder
+from marv_rl_training.phase_2_diffusion.diffusion_schedule import DiffusionSchedule
 from marv_rl_training.utils.logutils import get_terminal_logger
 
 _log = get_terminal_logger("DiffusionPolicyPhase2")
 
 __all__ = ["DiffusionChunkActor", "DPPOClipLoss", "DPPOPerStepClipLoss",
-           "DiffusionPolicyPhase2Config", "make_dppo_loss"]
+           "DiffusionPolicyPhase2Config", "make_dppo_loss", "SinusoidalPosEmb"]
+
+
+class SinusoidalPosEmb(nn.Module):
+    """Standard transformer sinusoidal embedding of the (scalar) denoising step k."""
+
+    def __init__(self, dim: int):
+        super().__init__()
+        if dim % 2 != 0:
+            raise ValueError(f"SinusoidalPosEmb dim must be even, got {dim}")
+        self.dim = dim
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        half = self.dim // 2
+        freqs = torch.exp(
+            -math.log(10000.0) * torch.arange(half, device=x.device, dtype=torch.float32) / (half - 1)
+        )
+        args = x.float().unsqueeze(-1) * freqs.unsqueeze(0)
+        return torch.cat([args.sin(), args.cos()], dim=-1)
 
 
 class DiffusionChunkActor(TensorDictModuleBase):
@@ -195,7 +214,7 @@ class DPPOPerStepClipLoss(DPPOClipLoss):
     This is what DPPO actually advocates, and the default here rather than a fallback.
     ``DPPOClipLoss`` forms one ratio from the whole chain's log-probability, which sums
     ``K * T_p * A`` Gaussian terms; measured on this configuration (see
-    training/test_dppo.py), a 1e-3 perturbation of eps_theta moves that sum by 3.2 nats
+    phase_2_diffusion/test_dppo.py), a 1e-3 perturbation of eps_theta moves that sum by 3.2 nats
     against a clip threshold of log(1.2) = 0.182, so every sample clips at any sensible
     learning rate and the objective goes flat. One ratio per step spans ``T_p * A`` dims
     instead, which keeps each one inside the trust region.
@@ -333,7 +352,7 @@ class DPPOPerStepClipLoss(DPPOClipLoss):
         # rather than rescaling the loss's overall magnitude when step_weighting == "snr".
         td_out = _TD({"loss_objective": _red(-(gain * w).mean(dim=1))}, batch_size=[])
         raw_kl = prev - cur                                     # [N, K], unweighted -- diagnostic only
-        # kl_approx is what the trainer's target_kl throttle acts on (see train_diffusion.py's
+        # kl_approx is what the trainer's target_kl throttle acts on (see train_sequence.py's
         # updates_run / stopped_on_kl logic) -- it MUST use the same weights as the objective,
         # or reweighting the loss buys nothing: the throttle would keep firing on the raw,
         # early-step-dominated quantity while the gradient itself had already moved on.
@@ -364,7 +383,7 @@ class DPPOPerStepClipLoss(DPPOClipLoss):
 class DiffusionPolicyPhase2Config(PolicyConfig):
     """Phase 2 actor-critic: DDIM diffusion actor + the same MLP critic as Phase 1.
 
-    Deliberately mirrors DiffusionPolicyConfig so a Phase 1 checkpoint is a usable
+    Deliberately mirrors SequencePolicyConfig so a Phase 1 checkpoint is a usable
     initialisation: same ObsHistoryEncoder, same ConditionalUnet1D geometry. Only the
     U-Net's output width changes (A instead of 2A — epsilon rather than loc/scale) and the
     conditioning vector gains the denoising-step embedding.
@@ -427,7 +446,7 @@ class DiffusionPolicyPhase2Config(PolicyConfig):
     def create(self, env, **kwargs):
         from torchrl.modules import ActorCriticWrapper
         from tensordict.nn import TensorDictModule
-        from marv_rl_training.policies.diffusion_policy import ChunkCriticNet
+        from marv_rl_training.policies.sequence_policy import ChunkCriticNet
 
         chunk_dim = env.action_spec.shape[-1]
         action_dim = chunk_dim // self.prediction_horizon

@@ -18,13 +18,18 @@ marv_rl_training/
     ftr_env_adapter.py   FtrTorchRLEnv: TorchRL EnvBase over the Isaac gymnasium env. Picks
                          the observation class from env_cfg_overrides.module_name, owns the
                          termination / reward / state stats the trainers and evals drain
-    chunked_env.py       ActionChunkEnv for the receding-horizon (diffusion) trainer
+    chunked_env.py       ActionChunkEnv for the receding-horizon (sequence-policy) trainer
     transforms.py        RawRewardSaveTransform
   observations/          Observation / ObservationEncoder base classes and HeightmapEncoder.
                          The concrete observations live in FTR-Benchmark/rl_modules; they are
                          populated directly by FtrTorchRLEnv._step / _reset
   policies/              PolicyConfig base, MLP actor-critic, random baseline,
-                         heuristic heightmap policy, diffusion policy + DPPO
+                         heuristic heightmap policy, sequence policy (sequence_policy.py)
+  phase_2_diffusion/     true-diffusion (Phase 2) code, kept apart from the sequence-policy line:
+                         diffusion_dppo.py (DDIM actor + DPPO loss), diffusion_schedule.py,
+                         collect_chunk_dataset.py / pretrain_diffusion_bc.py (BC pretraining),
+                         chunk_dataset_utils.py, test_dppo.py, test_chunk_dataset.py. The sequence
+                         trainer never imports it unless a config names a Phase 2 policy class
   utils/
     logutils.py          RunLogger (run dir, CSV/W&B/TensorBoard, SLURM attempt_N layout,
                          candidate_weight_dirs for resume), LocalRunReader / WandbRunReader
@@ -46,13 +51,12 @@ marv_rl_training/
     train_icmd3qn.py     ICM-D3QN — subclass of the above through its aux-module hooks
     train_sac.py         C-TRAC: asymmetric SAC + C-VAE (FtrSACConfig / FtrSACTrainer)
     train_creps.py       CREPS (FtrCREPSConfig / FtrCREPSTrainer)
-    train_diffusion.py   receding-horizon diffusion policy
+    train_sequence.py    receding-horizon sequence policy (FtrSequenceConfig / FtrSequenceTrainer)
     train_hfcil.py       supervised pretraining for the HFC imitation variant
-    eval_ftr.py, eval_d3qn.py, eval_sac.py, eval_creps.py, eval_diffusion.py
+    eval_ftr.py, eval_d3qn.py, eval_sac.py, eval_creps.py, eval_sequence.py
     eval_ftr_rand.py     random-policy baseline
     optuna_train_ftr.py, optuna_eval_rand.py, eval_optuna_top.py, recover_optuna_trials.py
     collect_ctrac_dataset.py / pretrain_ctrac_cvae.py     C-TRAC Stage I
-    collect_chunk_dataset.py / pretrain_diffusion_bc.py   diffusion BC pretraining
     *_policy_inference_module.py   config + weights -> callable policy, for the ROS nodes
     replay_buffer_io.py  partial replay-buffer persistence across SLURM respawns
     test_*.py            shape / env unit tests (pytest, need the isaaclab env)
@@ -100,7 +104,7 @@ The config dataclasses are not interchangeable — `FtrPPOConfig` rejects
 `replay_buffer_capacity`, `FtrD3QNConfig` rejects `icm_opts`, and so on — so the trainer and
 evaluator must match the config. `scripts/lib/config_detect.sh` encodes the mapping (from
 `env_cfg_overrides.module_name`, except that a config with top-level
-`prediction_horizon` + `execution_horizon` is a diffusion run whatever its module_name says).
+`prediction_horizon` + `execution_horizon` is a sequence-policy run whatever its module_name says).
 
 ## Resume across SLURM respawns
 

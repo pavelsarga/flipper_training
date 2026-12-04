@@ -1,16 +1,16 @@
-"""Receding-horizon (Diffusion-Policy-style) actor-critic for MARV.
+"""Receding-horizon sequence-policy actor-critic for MARV.
 
-Implements the CNN backbone of Chi et al., *Diffusion Policy*: a 1-D temporal U-Net over
-the action-horizon axis, conditioned by FiLM on an observation embedding (and, in Phase 2,
-on the denoising step). The time-series diffusion transformer is deliberately not
+Uses the CNN backbone of Chi et al., *Diffusion Policy*: a 1-D temporal U-Net over
+the action-horizon axis, conditioned by FiLM on an observation embedding (and, in the
+Phase 2 diffusion variant, on the denoising step). The time-series transformer is deliberately not
 implemented — the paper's own recommendation is to start with the CNN variant, which needs
 far less hyperparameter tuning and won on their real-robot task.
 
-Phase 1 (this file, ``DiffusionPolicyConfig``) uses the U-Net as an ordinary Gaussian head
-over the flattened T_p x action_dim chunk, so ClipPPOLoss and GAE apply unchanged. Phase 2
-reuses the very same ``ConditionalUnet1D`` as the noise predictor eps_theta; only the
-output channel count and the conditioning vector change, so a Phase 1 checkpoint is a
-usable initialisation for it.
+This file (``SequencePolicyConfig``) uses the U-Net as an ordinary Gaussian head
+over the flattened T_p x action_dim chunk, so ClipPPOLoss and GAE apply unchanged. The
+Phase 2 diffusion variant (``marv_rl_training.phase_2_diffusion``) reuses the very same
+``ConditionalUnet1D`` as the noise predictor eps_theta; only the output channel count and
+the conditioning vector change, so a sequence-policy checkpoint is a usable initialisation for it.
 
 The observation encoder is NOT new: ``MarvRLFlatObservation.get_encoder()`` (i.e.
 ``MarvRLCNNFlatEncoder``, configured by ``ftr_obs_encoder_opts``) is applied per history
@@ -18,12 +18,11 @@ frame with shared weights, matching the paper's "images in each timestep are enc
 independently and then concatenated". The added depth of this architecture is the 1-D
 U-Net along the horizon axis, not a second spatial CNN.
 
-See docs/diffusion_policy/03_network.md and 04_phase1_gaussian.md.
+See docs/sequence_policy/03_network.md and 04_phase1_gaussian.md.
 """
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -35,32 +34,14 @@ from torchrl.modules import ActorCriticWrapper, NormalParamExtractor, Probabilis
 from marv_rl_training.policies import MLP, PolicyConfig
 from marv_rl_training.utils.logutils import get_terminal_logger
 
-__all__ = ["DiffusionPolicyConfig", "ConditionalUnet1D", "ObsHistoryEncoder", "ChunkMLPActorNet"]
+__all__ = ["SequencePolicyConfig", "ConditionalUnet1D", "ObsHistoryEncoder", "ChunkMLPActorNet"]
 
-_log = get_terminal_logger("DiffusionPolicy")
+_log = get_terminal_logger("SequencePolicy")
 
 
 # ----------------------------------------------------------------------------------
 # Building blocks
 # ----------------------------------------------------------------------------------
-
-
-class SinusoidalPosEmb(nn.Module):
-    """Standard transformer sinusoidal embedding of the (scalar) denoising step k."""
-
-    def __init__(self, dim: int):
-        super().__init__()
-        if dim % 2 != 0:
-            raise ValueError(f"SinusoidalPosEmb dim must be even, got {dim}")
-        self.dim = dim
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        half = self.dim // 2
-        freqs = torch.exp(
-            -math.log(10000.0) * torch.arange(half, device=x.device, dtype=torch.float32) / (half - 1)
-        )
-        args = x.float().unsqueeze(-1) * freqs.unsqueeze(0)
-        return torch.cat([args.sin(), args.cos()], dim=-1)
 
 
 class Conv1dBlock(nn.Module):
@@ -350,7 +331,7 @@ def count_parameters(module: nn.Module) -> int:
 
 
 @dataclass
-class DiffusionPolicyConfig(PolicyConfig):
+class SequencePolicyConfig(PolicyConfig):
     """Phase 1 receding-horizon actor-critic (Gaussian head over the action chunk).
 
     Args:
@@ -359,7 +340,7 @@ class DiffusionPolicyConfig(PolicyConfig):
         history_len: T_o — number of stacked observation frames the CatFrames transform
             produces. Must match the transform's ``N``.
         down_dims: U-Net channel width per level. ``[64, 128, 256]`` is the default;
-            ``[64, 128]`` is the small variant. Choose with scripts/bench_diffusion_head.py.
+            ``[64, 128]`` is the small variant. Choose with scripts/bench_sequence_head.py.
         kernel_size: Temporal conv kernel (the paper uses 5).
         n_groups: GroupNorm groups (the paper uses 8).
         value_mlp_opts: Options for the critic MLP (in/out features come from the encoder).
@@ -465,7 +446,7 @@ class DiffusionPolicyConfig(PolicyConfig):
 
         head_net = actor_net.mlp if self.head == "mlp" else actor_net.unet
         _log.info(
-            "Diffusion policy (Phase 1): head=%s T_p=%d T_o=%d action_dim=%d %s | "
+            "Sequence policy: head=%s T_p=%d T_o=%d action_dim=%d %s | "
             "actor %s params (encoder %s, head %s), critic %s params",
             self.head,
             self.prediction_horizon,

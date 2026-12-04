@@ -84,7 +84,7 @@ def test_prefix_mask_drops_tail_from_ratio():
 
 
 def test_variable_gamma_gae_matches_torchrl_for_constant_horizon():
-    from marv_rl_training.training.train_diffusion import FtrDiffusionTrainer
+    from marv_rl_training.training.train_sequence import FtrSequenceTrainer
 
     actor, critic = _actor_critic()
     N, T, tau, gamma_ctrl, lmbda = 5, 7, 3, 0.99, 0.9
@@ -104,11 +104,11 @@ def test_variable_gamma_gae_matches_torchrl_for_constant_horizon():
         gae_opts = {"gamma": gamma_ctrl ** tau, "lmbda": lmbda}
         control_gamma = gamma_ctrl
 
-    fake = FtrDiffusionTrainer.__new__(FtrDiffusionTrainer)
+    fake = FtrSequenceTrainer.__new__(FtrSequenceTrainer)
     fake.config = _Cfg()
     fake.value_operator = critic
     ours = td.clone()
-    FtrDiffusionTrainer._variable_gamma_gae(fake, ours)
+    FtrSequenceTrainer._variable_gamma_gae(fake, ours)
     ref = td.clone()
     GAE(gamma=gamma_ctrl ** tau, lmbda=lmbda, value_network=critic, time_dim=1)(ref)
     assert torch.allclose(ours["advantage"], ref["advantage"], atol=1e-5), (ours["advantage"] - ref["advantage"]).abs().max()
@@ -116,7 +116,7 @@ def test_variable_gamma_gae_matches_torchrl_for_constant_horizon():
 
 
 def test_tail_targets_align_with_next_chunk():
-    from marv_rl_training.training.train_diffusion import FtrDiffusionTrainer
+    from marv_rl_training.training.train_sequence import FtrSequenceTrainer
 
     actor, critic = _actor_critic()
     N, T = 3, 4
@@ -134,9 +134,9 @@ def test_tail_targets_align_with_next_chunk():
     class _Env:
         action_dim = A
 
-    fake = FtrDiffusionTrainer.__new__(FtrDiffusionTrainer)
+    fake = FtrSequenceTrainer.__new__(FtrSequenceTrainer)
     fake.config, fake.ftr_torchrl_env, fake.actor_operator = _Cfg(), _Env(), actor
-    FtrDiffusionTrainer._add_tail_targets(fake, td)
+    FtrSequenceTrainer._add_tail_targets(fake, td)
     dist = actor.get_dist(td[:1, :1])
     mode = per_dim_tanh_normal(dist, td["loc"], td["scale"]).deterministic_sample.reshape(N, T, T_P, A)
     tgt, msk = td["tail_target"].reshape(N, T, T_P, A), td["tail_mask"].reshape(N, T, T_P, A)

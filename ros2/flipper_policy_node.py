@@ -54,6 +54,9 @@ import torch  # noqa: F401 - kept: the inference module needs torch loaded befor
 from scipy.spatial.transform import Rotation
 
 
+_POLICY_KIND_ALIASES = {"diffusion": "sequence"}
+
+
 class FlipperPolicyNode(Node):
     """ROS2 node that runs the trained flipper control policy."""
 
@@ -85,7 +88,7 @@ class FlipperPolicyNode(Node):
         # single-threaded executor as the control timer, which dropped ~1 in 5 control ticks.
         # /policy_heightmap (GridMap) and the heightmap images carry the same data cheaply.
         self.declare_parameter("publish_debug_cloud", False)
-        # How position-mode diffusion targets reach the flippers.
+        # How position-mode sequence-policy targets reach the flippers.
         #   "isaac" (default): emulate the training joint drive. The policy's target feeds a
         #     second-order drive model fitted to Isaac's measured flipper response (training
         #     config, 5 ms physics): natural frequency isaac_drive_wn, damping isaac_drive_zeta,
@@ -101,7 +104,8 @@ class FlipperPolicyNode(Node):
         #   "position": publish the target on /flippers_cmd_pos/*. Gazebo's FlipperControlPlugin
         #     tracks it with v = position_correction_gain * error, gain 1.0 in marv_model.sdf --
         #     a 1 s time constant, much slower than training.
-        self.declare_parameter("diffusion_flipper_tracking", "isaac")
+        self.declare_parameter("sequence_flipper_tracking", "isaac")
+        self.declare_parameter("diffusion_flipper_tracking", "")  # deprecated alias of sequence_flipper_tracking
         self.declare_parameter("flipper_track_max_vel", 1.0)  # rad/s, Isaac's flipper joint cap (assets/marv.py)
         self.declare_parameter("isaac_drive_wn", 4.38)        # rad/s   } fitted to Isaac step +
         self.declare_parameter("isaac_drive_zeta", 0.43)      # -       } chatter response,
@@ -151,10 +155,15 @@ class FlipperPolicyNode(Node):
             or self.get_parameter("disable_angular_output").get_parameter_value().bool_value)
         self.auto_goal_on_release = self.get_parameter("auto_goal_on_release").get_parameter_value().bool_value
         self.auto_goal_ahead_m = self.get_parameter("auto_goal_ahead_m").get_parameter_value().double_value
-        self.diffusion_flipper_tracking = self.get_parameter("diffusion_flipper_tracking").get_parameter_value().string_value
-        if self.diffusion_flipper_tracking not in ("isaac", "velocity", "position"):
+        self.sequence_flipper_tracking = self.get_parameter("sequence_flipper_tracking").get_parameter_value().string_value
+        # Deprecated alias: launch files written for the old name keep working.
+        _legacy_tracking = self.get_parameter("diffusion_flipper_tracking").get_parameter_value().string_value
+        if _legacy_tracking:
+            self.get_logger().warn("parameter diffusion_flipper_tracking is deprecated; use sequence_flipper_tracking")
+            self.sequence_flipper_tracking = _legacy_tracking
+        if self.sequence_flipper_tracking not in ("isaac", "velocity", "position"):
             raise ValueError(
-                f"diffusion_flipper_tracking must be 'isaac', 'velocity' or 'position', got {self.diffusion_flipper_tracking!r}")
+                f"sequence_flipper_tracking must be 'isaac', 'velocity' or 'position', got {self.sequence_flipper_tracking!r}")
         self.flipper_track_max_vel = self.get_parameter("flipper_track_max_vel").get_parameter_value().double_value
         self._drive_wn = self.get_parameter("isaac_drive_wn").get_parameter_value().double_value
         self._drive_zeta = self.get_parameter("isaac_drive_zeta").get_parameter_value().double_value
@@ -179,11 +188,11 @@ class FlipperPolicyNode(Node):
         # actual policy family and mis-routed atd3qn/icmd3qn/creps into the PPO path.
         module_name = self._detect_module_name(config_path)
         if self._detect_receding_horizon(config_path):
-            # Action-chunking policy (train_diffusion.py): same 966-D observation and 6-D
+            # Action-chunking policy (train_sequence.py): same 966-D observation and 6-D
             # action per control tick as marv_rl, but T_o-frame history, T_p-step plans
             # executed T_a steps open-loop, and (in every config so far) position-mode
             # flipper targets. Checked first: these runs say module_name: marv_rl.
-            self._kind = "diffusion"
+            self._kind = "sequence"
         elif module_name in ("marv_rl", "hfc"):
             # hfc is a distinct module from hfcil (the separately-trained IL classifier,
             # deployed via marv_flipper_eval's dedicated hfcil_policy_node.py) — hfc is a
@@ -204,13 +213,15 @@ class FlipperPolicyNode(Node):
             )
         else:
             self._kind = "native"
+        # Policy-kind spellings accepted for compatibility ("diffusion" is the old name of "sequence").
+        self._kind = _POLICY_KIND_ALIASES.get(self._kind, self._kind)
         # Backward-compat flag some helper methods still branch on. ctrac rides the same
         # path as the PPO/FTR families: it needs the goal vector (so the goal-carrying
         # _control_callback, not _control_callback_no_goal), emits the same 6-D
         # [v, w, fl, fr, rl, rr], and — being flipper_control_mode: velocity with
         # flipper_dt=5 deg/step — wants exactly the incremental-position-to-velocity
         # conversion that branch already does.
-        self._is_ftr = self._kind in ("ppo_ftr", "ctrac", "diffusion")
+        self._is_ftr = self._kind in ("ppo_ftr", "ctrac", "sequence")
 
         # A policy trained behind a FIXED forward speed never learned to control velocity:
         # its track command is a constant the reproduction supplies, not a network output
@@ -260,9 +271,9 @@ class FlipperPolicyNode(Node):
                 vecnorm_weights_path=vecnorm_weights_path if vecnorm_weights_path else None,
                 device=device,
             )
-        elif self._kind == "diffusion":
-            from marv_rl_training.training.diffusion_policy_inference_module import DiffusionPolicyInferenceModule
-            self.policy = DiffusionPolicyInferenceModule(
+        elif self._kind == "sequence":
+            from marv_rl_training.training.sequence_policy_inference_module import SequencePolicyInferenceModule
+            self.policy = SequencePolicyInferenceModule(
                 config_path=config_path,
                 policy_weights_path=policy_weights_path,
                 vecnorm_weights_path=vecnorm_weights_path if vecnorm_weights_path else None,
@@ -339,7 +350,7 @@ class FlipperPolicyNode(Node):
             )
         self.get_logger().info("Policy loaded successfully")
 
-        # Episode boundary for policies that carry state across ticks (the diffusion
+        # Episode boundary for policies that carry state across ticks (the sequence
         # module's observation history and current plan). Set whenever the policy stops
         # running — no goal, or the operator took the flippers — and consumed on the next
         # tick that runs it, so it resumes like a fresh training episode instead of from a
@@ -384,7 +395,7 @@ class FlipperPolicyNode(Node):
         # callbacks: measured, the drive loop fell to ~12 Hz, each velocity was held ~80 ms,
         # and the flippers overshot and swung. They get their own group, run by the second
         # executor thread (see main()). Every other policy keeps the single default group.
-        self._drive_emulation = self._kind == "diffusion" and self.diffusion_flipper_tracking == "isaac"
+        self._drive_emulation = self._kind == "sequence" and self.sequence_flipper_tracking == "isaac"
         self._rt_group = MutuallyExclusiveCallbackGroup() if self._drive_emulation else None
         self._drive_lock = threading.Lock()
         self.joint_state_sub = self.create_subscription(
@@ -962,9 +973,9 @@ class FlipperPolicyNode(Node):
             throttle_duration_sec=1.0,
         )
 
-        # Only the stateful diffusion module is reset here; the other families keep their
+        # Only the stateful sequence module is reset here; the other families keep their
         # existing behaviour.
-        if self._policy_needs_reset and self._kind == "diffusion":
+        if self._policy_needs_reset and self._kind == "sequence":
             self.policy.reset()
             self._drive_stop()  # restarts from the measured flipper angles on the next target
             self.get_logger().info("Policy reset: new episode (empty observation history, no plan).")
@@ -1001,7 +1012,7 @@ class FlipperPolicyNode(Node):
 
         twist = Twist()
         flipper_keys = ["front_left", "front_right", "rear_left", "rear_right"]
-        if self._kind == "diffusion" and self.policy.flipper_control_mode == "position":
+        if self._kind == "sequence" and self.policy.flipper_control_mode == "position":
             # Position mode: the flipper outputs are ABSOLUTE targets in [-1, 1] over each
             # corner's [low, high] (FtrEnv._pre_physics_step), not increments -- published as
             # radian joint targets on /flippers_cmd_pos/*, like the d3qn/creps path.
@@ -1012,7 +1023,7 @@ class FlipperPolicyNode(Node):
             joint_targets = self.policy.flipper_joint_targets(action)
             targets = np.array([self._scaled_flipper_target(key, joint_targets[i])
                                 for i, key in enumerate(flipper_keys)])
-            if self.diffusion_flipper_tracking == "isaac":
+            if self.sequence_flipper_tracking == "isaac":
                 # Only hand the target over; _drive_emulation_callback moves the flippers.
                 with self._drive_lock:
                     if self._drive_theta is None:
@@ -1022,7 +1033,7 @@ class FlipperPolicyNode(Node):
                 cmd_txt = (f"flipper_target=[{targets[0]:.2f}, {targets[1]:.2f}, {targets[2]:.2f}, {targets[3]:.2f}] rad "
                            f"model=[{model[0]:.2f}, {model[1]:.2f}, {model[2]:.2f}, {model[3]:.2f}] rad")
                 debug_values, debug_mode = targets, "position"
-            elif self.diffusion_flipper_tracking == "velocity":
+            elif self.sequence_flipper_tracking == "velocity":
                 current = np.array([self.flipper_positions[k] for k in flipper_keys])
                 flipper_cmd = np.clip((targets - current) / self.dt, -self.flipper_track_max_vel, self.flipper_track_max_vel)
                 for i, key in enumerate(flipper_keys):
@@ -1036,7 +1047,7 @@ class FlipperPolicyNode(Node):
                 cmd_txt = f"flipper_pos=[{targets[0]:.2f}, {targets[1]:.2f}, {targets[2]:.2f}, {targets[3]:.2f}] rad"
                 debug_values, debug_mode = targets, "position"
             self.get_logger().info(
-                f"CMD (diffusion, step {self.policy.cursor}/{self.policy.execution_horizon}"
+                f"CMD (sequence, step {self.policy.cursor}/{self.policy.execution_horizon}"
                 f"{', re-planned' if self.policy.replanned else ''}): "
                 f"vel=({twist.linear.x:.2f}, {twist.angular.z:.2f}) {cmd_txt}"
                 + (f" (scale {self.command_scale:.2f}x)" if self.command_scale != 1.0 else ""),
@@ -1515,7 +1526,7 @@ class FlipperPolicyNode(Node):
             self.goal_callback(goal)
 
     # ------------------------------------------------------------------
-    # Isaac drive emulation ("isaac" flipper tracking for diffusion policies)
+    # Isaac drive emulation ("isaac" flipper tracking for sequence policies)
     # ------------------------------------------------------------------
     def _now_s(self) -> float:
         return self.get_clock().now().nanoseconds * 1e-9
@@ -1727,7 +1738,7 @@ class FlipperPolicyNode(Node):
 
     @staticmethod
     def _detect_receding_horizon(config_path: str) -> bool:
-        """True for a receding-horizon (train_diffusion.py) run: top-level prediction_horizon
+        """True for a receding-horizon (train_sequence.py) run: top-level prediction_horizon
         AND execution_horizon. Same rule as scripts/lib/config_detect.sh. It has to be checked
         before module_name, because those runs keep module_name: marv_rl and would otherwise be
         served one control step at a time by the single-step PPO path."""
@@ -1753,7 +1764,7 @@ def main(args=None):
     rclpy.init(args=args)
     node = FlipperPolicyNode()
 
-    # Two threads so the diffusion drive emulation's own callback group (joint states + the
+    # Two threads so the sequence-policy drive emulation's own callback group (joint states + the
     # 100 Hz drive tick) runs while the default group is busy with map/debug work. Policies
     # without it have every callback in the default group, which stays serialised as before.
     executor = MultiThreadedExecutor(num_threads=2)

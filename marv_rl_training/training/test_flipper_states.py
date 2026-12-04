@@ -14,7 +14,7 @@ _spec = importlib.util.spec_from_file_location("flipper_states", _PATH)
 fs = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fs)
 
-# MARV limits as the diffusion configs set them (front 60/80, rear 60/80), logical convention.
+# MARV limits as the sequence configs set them (front 60/80, rear 60/80), logical convention.
 LOW = torch.tensor([-math.radians(60), -math.radians(60), -math.radians(80), -math.radians(80)])
 HIGH = torch.tensor([math.radians(80), math.radians(80), math.radians(60), math.radians(60)])
 

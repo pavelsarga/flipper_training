@@ -9,7 +9,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="Train a receding-horizon (action-chunking) policy inside FTR-Benchmark (Isaac Sim)"
     )
-    parser.add_argument("--config", type=str, required=True, help="Path to a diffusion-policy config yaml")
+    parser.add_argument("--config", type=str, required=True, help="Path to a sequence-policy config yaml")
     parser.add_argument("--num_envs", type=int, default=None, help="Override num_robots in config")
     parser.add_argument("--terrain", type=str, default=None, help="Override terrain in config")
     parser.add_argument("--task", type=str, default=None, help="Override task in config (e.g. Marv-Crossing-Direct-v0)")
@@ -100,7 +100,6 @@ from torchrl.envs import CatFrames
 
 from marv_rl_training.environment.chunked_env import ActionChunkEnv
 from marv_rl_training.policies.chunk_ppo_loss import PrefixMaskedClipPPOLoss, per_dim_tanh_normal
-from marv_rl_training.policies.diffusion_dppo import DiffusionChunkActor, make_dppo_loss
 from marv_rl_training.environment.ftr_env_adapter import OBS_KEY, FtrTorchRLEnv
 from marv_rl_training.training.common import make_transformed_env
 from marv_rl_training.training.env_type_registry import default_num_env_types
@@ -221,20 +220,28 @@ def _compute_reward_grad_stats(
     return {**var_decomp_log, **cov_with_adv}
 
 
+def _is_phase2_diffusion_actor(actor) -> bool:
+    """True for the Phase 2 DDIM actor. Looked up without importing phase_2_diffusion: the
+    sequence-policy path must never pull that package in, and an actor of a class that was
+    never imported cannot exist, so an unloaded module means "no"."""
+    mod = sys.modules.get("marv_rl_training.phase_2_diffusion.diffusion_dppo")
+    return mod is not None and isinstance(actor, mod.DiffusionChunkActor)
+
+
 # ============================================================
 # BLOCK 4 — Config dataclass for FTR-specific PPO training
 # ============================================================
 
 @dataclass
-class FtrDiffusionConfig:
+class FtrSequenceConfig:
     """Config for the receding-horizon (action-chunking) PPO trainer.
 
     Identical to FtrPPOConfig except for the four horizon/discount fields below. Kept as a
-    separate dataclass on purpose: pointing train_ftr.py at a diffusion config (or vice
+    separate dataclass on purpose: pointing train_ftr.py at a sequence-policy config (or vice
     versa) must fail loudly at parse time rather than train something subtly different.
     """
 
-    # --- Receding-horizon fields (see docs/diffusion_policy/01_action_chunking.md) ---
+    # --- Receding-horizon fields (see docs/sequence_policy/01_action_chunking.md) ---
     # prediction_horizon (T_p): length of the action trajectory the policy emits.
     # execution_horizon (T_a): how many of those steps are executed before re-planning.
     # history_len (T_o): number of observation frames CatFrames stacks for the encoder.
@@ -341,7 +348,7 @@ class FtrDiffusionConfig:
     smooth_coef_schedule: dict | None = None
     # Validation eval on a second terrain, to measure overfitting to the training course while
     # training runs. IsaacLab allows one scene per process, so at every in-training eval the
-    # checkpoint just saved is evaluated by a separate eval_diffusion.py process alongside
+    # checkpoint just saved is evaluated by a separate eval_sequence.py process alongside
     # training, and its results are logged as val/* (val.csv) once it finishes. Keys: terrain,
     # num_envs (default 256), repeats (1), timeout_s (3600). None = disabled.
     validation_eval: dict | None = None
@@ -374,7 +381,7 @@ class FtrDiffusionConfig:
 
 
 # ============================================================
-# BLOCK 4 — FtrDiffusionTrainer
+# BLOCK 4 — FtrSequenceTrainer
 # ============================================================
 
 _PR_SET_PDEATHSIG = 1
@@ -388,7 +395,7 @@ def _die_with_parent() -> None:
     _libc_prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
 
 
-class FtrDiffusionTrainer:
+class FtrSequenceTrainer:
     """PPO trainer for a receding-horizon policy: one RL step is T_a control steps.
 
     Structurally identical to FtrPPOTrainer, with three differences that all follow from
@@ -407,13 +414,13 @@ class FtrDiffusionTrainer:
 
     def __init__(self, raw_config: "DictConfig", ftr_gym_env: gymnasium.Env, optuna_trial=None):
         self.optuna_trial = optuna_trial
-        self.config = FtrDiffusionConfig(**raw_config)
+        self.config = FtrSequenceConfig(**raw_config)
         self.device = set_device(self.config.device)
         self.rng = seed_all(self.config.seed)
 
         self.run_logger = RunLogger(
             train_config=raw_config,  # RunLogger expects DictConfig
-            category="diffusion",
+            category="sequence",
             use_wandb=self.config.use_wandb,
             use_tensorboard=self.config.use_tensorboard,
             step_metric_name="collected_frames",
@@ -471,7 +478,7 @@ class FtrDiffusionTrainer:
         _macro_gamma = self.config.gae_opts.get("gamma")
         _expected = self.config.control_gamma ** self.T_a
         if _macro_gamma is not None and abs(_macro_gamma - _expected) > 1e-9:
-            get_terminal_logger("ftr_diffusion_train").warning(
+            get_terminal_logger("ftr_sequence_train").warning(
                 "gae_opts.gamma (%.10f) != control_gamma ** execution_horizon (%.10f). "
                 "GAE discounts macro steps, so unless this is deliberate the config should "
                 "use gamma: ${pow:${control_gamma},${execution_horizon}}.",
@@ -568,11 +575,13 @@ class FtrDiffusionTrainer:
             if isinstance(self.actor_value_wrapper, ActorValueOperator)
             else self.value_operator
         )
-        if isinstance(self.actor_operator, DiffusionChunkActor):
+        if _is_phase2_diffusion_actor(self.actor_operator):
             # Phase 2. ClipPPOLoss cannot score a diffusion actor: it recomputes log-probs
             # via actor.get_dist(td).log_prob(action), and the quantity to score is the
             # stored denoising chain, not the final action. make_dppo_loss also refuses
             # entropy_bonus=True, which is fatal-but-silent here (no tractable entropy).
+            from marv_rl_training.phase_2_diffusion.diffusion_dppo import make_dppo_loss
+
             self.loss_module = make_dppo_loss(
                 policy_cfg, self.actor_operator, _critic_for_loss, **self.config.ppo_opts
             )
@@ -722,7 +731,7 @@ class FtrDiffusionTrainer:
                 log=self.term_logger.info,
             )
 
-        self.term_logger.info("Initialized FtrDiffusionTrainer.")
+        self.term_logger.info("Initialized FtrSequenceTrainer.")
 
     def _check_and_load_crash_checkpoint(self):
         """Check for crash checkpoints or latest step checkpoint and auto-resume.
@@ -946,7 +955,7 @@ class FtrDiffusionTrainer:
         self.run_logger.save_weights(checkpoint, "training_state")
 
     def _export_velocity_agent(self, name: str):
-        """weights/<name>.pt: the co-trained speed net as TorchScript (eval_diffusion pairs it with the
+        """weights/<name>.pt: the co-trained speed net as TorchScript (eval_sequence pairs it with the
         flipper checkpoint of the same name; the Gazebo velocity node loads it as well)."""
         if self.velocity_agent is not None:
             self.velocity_agent.export(str(self.run_logger.weights_path / f"{name}.pt"))
@@ -1547,14 +1556,14 @@ class FtrDiffusionTrainer:
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "results.json").unlink(missing_ok=True)
         cmd = [
-            sys.executable, str(Path(__file__).with_name("eval_diffusion.py")),
+            sys.executable, str(Path(__file__).with_name("eval_sequence.py")),
             "--rundir", str(self.run_logger.logpath),
             "--policy", f"policy_step_{frames}.pth", "--vecnorm", f"vecnorm_step_{frames}.pth",
             "--map", cfg["terrain"], "--num_envs", str(cfg.get("num_envs", 256)), "--repeats", str(cfg.get("repeats", 1)),
             "--output_dir", str(out_dir), "--eval_id", f"val_{frames}", "--results_json", str(out_dir / "results.json"),
             "--headless",
         ]
-        # Optional PhysX buffer knobs for the eval (eval_diffusion.py); absent = its defaults.
+        # Optional PhysX buffer knobs for the eval (eval_sequence.py); absent = its defaults.
         for key, flag in (("physx_gpu_heap_gib", "--physx_gpu_heap_gib"),
                           ("physx_gpu_temp_gib", "--physx_gpu_temp_gib"),
                           ("physx_agg_pairs_pow", "--physx_agg_pairs_pow")):
@@ -1795,7 +1804,7 @@ if __name__ == "__main__":
         else:
             raw_cfg = _load_raw_config(args.config, unknown_args)
 
-    # Apply CLI overrides for num_envs / terrain / task before constructing FtrDiffusionConfig
+    # Apply CLI overrides for num_envs / terrain / task before constructing FtrSequenceConfig
     if args.num_envs is not None:
         raw_cfg.num_robots = args.num_envs
     if args.terrain is not None:
@@ -1822,11 +1831,11 @@ if __name__ == "__main__":
     require_cuda()
     import_ftr_tasks()
 
-    # FtrDiffusionConfig is built here only to read the env fields build_ftr_gym_env needs.
-    _cfg = FtrDiffusionConfig(**raw_cfg)
+    # FtrSequenceConfig is built here only to read the env fields build_ftr_gym_env needs.
+    _cfg = FtrSequenceConfig(**raw_cfg)
     # physx_autotune="full": identical to the previous inline block for every cluster run
     # (1024 envs > 512 -> gpu_found_lost_aggregate_pairs_capacity 2**27, which the config
-    # already sets), and shrinks the GPU buffers at <= 64 envs so train_diffusion_debug.sh
+    # already sets), and shrinks the GPU buffers at <= 64 envs so train_sequence_debug.sh
     # can run on a laptop GPU -- the A100-sized defaults made simulation-view creation fail
     # there ("Failed to create simulation view backend"). log_raw_accel_path stays None
     # until the trainer patches it below, once RunLogger has decided the run directory.
@@ -1873,14 +1882,14 @@ if __name__ == "__main__":
                 td = env.step(td)
                 td = td["next"]
     else:
-        trainer = FtrDiffusionTrainer(raw_cfg, ftr_gym_env)
+        trainer = FtrSequenceTrainer(raw_cfg, ftr_gym_env)
         try:
             trainer.train()
         except BaseException as _exc:  # noqa: BLE001 — deliberately catching everything, see below
             # ⚠ An exception must NOT be allowed to propagate out of here.
             #
             # The same reason simulation_app.close() is skipped below applies to ordinary
-            # interpreter shutdown: Isaac Sim's atexit handlers deadlock. FtrDiffusionTrainer
+            # interpreter shutdown: Isaac Sim's atexit handlers deadlock. FtrSequenceTrainer
             # .train() force-exits with os._exit(75) on CUDA/W&B errors, but any OTHER
             # exception is re-raised, and an uncaught exception here means Python runs a
             # normal shutdown -> Isaac's atexit -> hang. The job then holds its node until

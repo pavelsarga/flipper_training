@@ -64,7 +64,7 @@ import gymnasium
 import marv_rl_training  # noqa: F401 — registers OmegaConf resolvers
 from marv_rl_training.environment.ftr_env_adapter import OBS_KEY, FtrTorchRLEnv
 from marv_rl_training.policies.mlp_policy import MLPPolicyConfig
-from marv_rl_training.training.chunk_dataset_utils import build_chunks, flipper_angles_to_position_action
+from marv_rl_training.phase_2_diffusion.chunk_dataset_utils import build_chunks, flipper_angles_to_position_action
 from marv_rl_training.training.common import make_transformed_env
 from marv_rl_training.utils.logutils import get_terminal_logger
 from marv_rl_training.utils.torch_utils import seed_all, set_device

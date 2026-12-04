@@ -6,7 +6,7 @@ from pathlib import Path
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from marv_rl_training.training.chunk_dataset_utils import (  # noqa: E402
+from marv_rl_training.phase_2_diffusion.chunk_dataset_utils import (  # noqa: E402
     build_chunks, flipper_angles_to_position_action)
 
 _fails = []

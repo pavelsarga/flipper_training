@@ -1,7 +1,7 @@
 """The receding-horizon grid: one array task = one grid point, deterministically.
 
 Why not Optuna's GridSampler. Two properties of it break a study whose trials run for a day
-and crash a few times each (the transient PhysX fault costs the diffusion runs several
+and crash a few times each (the transient PhysX fault costs the sequence-policy runs several
 respawns per job):
 
   * In Optuna 4.3 `GridSampler._get_unvisited_grid_ids` counts every *finished* trial as a

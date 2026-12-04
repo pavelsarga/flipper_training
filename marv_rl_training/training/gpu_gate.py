@@ -1,6 +1,6 @@
 """Overlap gate for the holdout validation eval on the training GPU.
 
-The trainer launches ``eval_diffusion.py`` as a subprocess while training keeps going. Both
+The trainer launches ``eval_sequence.py`` as a subprocess while training keeps going. Both
 processes share one card: on the RCI A100-40GB the training process holds about 30 GB (about
 20 GB of PyTorch allocations plus Isaac / PhysX), the validation about 9.5 GB, and the sum
 reached the card's 39.4 GB limit (``CUDA out of memory``, respawn code 75, twice a day on

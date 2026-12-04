@@ -2,7 +2,7 @@
 
 Input: the .npz written by hfcil_to_chunk_dataset.py (per-step obs, action targets, valid mask,
 state, episode) and the training config the policy will be fine-tuned with, so the actor is
-built by the same DiffusionPolicyConfig.create call train_diffusion.py makes and its weights
+built by the same SequencePolicyConfig.create call train_sequence.py makes and its weights
 load there via policy_weights_path.
 
 Loss per chunk step: cross-entropy of the state targets on the pre-tanh loc of the state-score
@@ -32,7 +32,7 @@ from torchrl.data import Bounded
 
 import marv_rl_training  # noqa: F401 — registers OmegaConf resolvers
 from marv_rl_training.environment.ftr_env_adapter import OBS_KEY
-from marv_rl_training.policies.diffusion_policy import ChunkGaussianActorNet, ChunkMLPActorNet
+from marv_rl_training.policies.sequence_policy import ChunkGaussianActorNet, ChunkMLPActorNet
 from marv_rl_training.utils.logutils import get_terminal_logger
 from marv_rl_training.utils.torch_utils import seed_all
 from rl_modules.marv_rl.marv_rl_flat_observation import MarvRLFlatObservation
@@ -50,7 +50,7 @@ class _StepEnvStub:
 
 
 class _ChunkEnvStub:
-    """What DiffusionPolicyConfig.create reads: the chunk action spec and the observation."""
+    """What SequencePolicyConfig.create reads: the chunk action spec and the observation."""
 
     def __init__(self, observation, action_dim: int, horizon: int, device: torch.device):
         self.batch_size = torch.Size([1])
@@ -103,7 +103,7 @@ def main() -> None:
     if K != n_states or obs.shape[1] != 960 + A:
         raise ValueError(f"dataset is {obs.shape[1]}-D obs / {A}-D action, config has {n_states} states")
 
-    # -- policy, built exactly as train_diffusion does
+    # -- policy, built exactly as train_sequence does
     observation = MarvRLFlatObservation(env=_StepEnvStub(A, device), encoder_opts=cfg["ftr_obs_encoder_opts"])
     wrapper, _, _ = cfg["policy_config"](**cfg["policy_opts"]).create(_ChunkEnvStub(observation, A, T_p, device), device=device)
     actor_net = next(m for m in wrapper.modules() if isinstance(m, (ChunkMLPActorNet, ChunkGaussianActorNet)))

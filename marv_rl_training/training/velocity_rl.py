@@ -2,7 +2,7 @@
 
 The forward-speed network (policies/velocity_controller.py, imitation-learned from Gazebo
 operator rides by train_velocity_il.py) keeps driving inside FtrEnv -- `velocity_controller:
-{type: rl}` -- while train_diffusion.py trains the flipper policy. This module is the speed
+{type: rl}` -- while train_sequence.py trains the flipper policy. This module is the speed
 agent's learner: it samples the speed, records its own transitions, computes its own reward and
 runs a low-LR PPO update after every flipper batch. The flipper policy is part of its
 environment and improves meanwhile, so the speed net also meets early, badly acting flippers.

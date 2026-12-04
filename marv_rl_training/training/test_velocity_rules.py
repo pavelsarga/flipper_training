@@ -353,7 +353,7 @@ def test_bearing_heading_distance_ramp(monkeypatch):
 
 
 def test_state_survives_an_inference_mode_eval():
-    """train_diffusion runs its mid-training eval under torch.inference_mode and the training rollout
+    """train_sequence runs its mid-training eval under torch.inference_mode and the training rollout
     under no_grad only: state rebound during the eval must stay writable in place afterwards (the
     stall guard's `armed_s += dt` killed job 12073363 on the first training step after its first eval)."""
     n = 3

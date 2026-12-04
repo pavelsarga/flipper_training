@@ -1,7 +1,7 @@
 """Checks for the Phase 2 diffusion actor and the DPPO loss.
 
 No Isaac, no GPU. Run:
-    PYTHONPATH=src/flipper_training:src/FTR-Benchmark python -m marv_rl_training.training.test_dppo
+    PYTHONPATH=src/flipper_training:src/FTR-Benchmark python -m marv_rl_training.phase_2_diffusion.test_dppo
 
 The load-bearing property is that `chain_log_prob` re-scores the STORED chain
 deterministically: if it did not reproduce the log-prob recorded at sampling time (with the
@@ -18,11 +18,11 @@ from tensordict.nn import TensorDictModule
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from marv_rl_training.policies.diffusion_dppo import (  # noqa: E402
+from marv_rl_training.phase_2_diffusion.diffusion_dppo import (  # noqa: E402
     DiffusionChunkActor, DPPOClipLoss, DPPOPerStepClipLoss,
     DiffusionPolicyPhase2Config, make_dppo_loss)
-from marv_rl_training.policies.diffusion_policy import ChunkCriticNet, ObsHistoryEncoder  # noqa: E402
-from marv_rl_training.policies.diffusion_schedule import DiffusionSchedule  # noqa: E402
+from marv_rl_training.policies.sequence_policy import ChunkCriticNet, ObsHistoryEncoder  # noqa: E402
+from marv_rl_training.phase_2_diffusion.diffusion_schedule import DiffusionSchedule  # noqa: E402
 from rl_modules.marv_rl.marv_rl_cnn_flat_encoder import MarvRLCNNFlatEncoder  # noqa: E402
 
 OBS, A, T_O, T_P, K = 966, 6, 2, 4, 8
@@ -358,7 +358,7 @@ print(f"  INFO  after a 3e-4 step — 2B per-step |log w| = {float(step_lw.mean(
 # --- 7. sigma floor directly controls ratio sensitivity -------------------------------
 # log N(x; mu, sigma) sensitivity to a shift in mu scales as 1/sigma^2, so min_sampling_std
 # is not only an exploration knob — it decides whether PPO ratios are usable at all.
-from marv_rl_training.policies.diffusion_schedule import DiffusionSchedule as _DS
+from marv_rl_training.phase_2_diffusion.diffusion_schedule import DiffusionSchedule as _DS
 for floor in (0.02, 0.05, 0.1, 0.2):
     a2 = DiffusionChunkActor(enc(), _DS(100, K, min_sampling_std=floor), A, T_P, [64, 128]).eval()
     a2.load_state_dict(actor.state_dict())

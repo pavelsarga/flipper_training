@@ -1,6 +1,6 @@
 """Action-chunking wrapper: one RL step == ``execution_horizon`` control steps.
 
-Implements the receding-horizon control scheme of Chi et al., *Diffusion Policy*: the
+Implements the receding-horizon control scheme of Chi et al., *Diffusion Policy* (used here by the sequence policy): the
 policy emits a ``prediction_horizon`` (T_p) step action trajectory, of which only the
 first ``execution_horizon`` (T_a) steps are executed open-loop before it re-plans. The
 discarded tail exists to give the network a longer context to shape the executed prefix.
@@ -14,7 +14,7 @@ Reward is aggregated as ``sum_i gamma_ctrl^i * r_i`` over the executed prefix, s
 MDP discounted at ``gamma_ctrl ** T_a`` has the same discounted return as the underlying
 control-step MDP. The training config must therefore set ``gae_opts.gamma`` to the macro
 discount while leaving ``env_cfg_overrides.shaping_gamma`` on the per-control-step value
-(see docs/diffusion_policy/01_action_chunking.md).
+(see docs/sequence_policy/01_action_chunking.md).
 
 ⚠ Mid-chunk termination. FtrEnv (IsaacLab DirectRLEnv) auto-resets terminated envs inside
 step(), and the env is batch-locked, so the remaining sub-steps of a chunk would drive an

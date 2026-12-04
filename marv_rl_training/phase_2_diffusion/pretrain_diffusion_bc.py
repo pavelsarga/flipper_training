@@ -30,9 +30,9 @@ import torch.nn as nn
 from omegaconf import OmegaConf
 
 import marv_rl_training  # noqa: F401 — registers OmegaConf resolvers
-from marv_rl_training.policies.diffusion_dppo import DiffusionChunkActor
-from marv_rl_training.policies.diffusion_policy import ObsHistoryEncoder
-from marv_rl_training.policies.diffusion_schedule import DiffusionSchedule
+from marv_rl_training.phase_2_diffusion.diffusion_dppo import DiffusionChunkActor
+from marv_rl_training.policies.sequence_policy import ObsHistoryEncoder
+from marv_rl_training.phase_2_diffusion.diffusion_schedule import DiffusionSchedule
 from marv_rl_training.utils.logutils import get_terminal_logger
 from marv_rl_training.utils.torch_utils import seed_all, set_device
 

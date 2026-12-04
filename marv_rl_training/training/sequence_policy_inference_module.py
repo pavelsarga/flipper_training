@@ -1,5 +1,5 @@
-"""Inference module for receding-horizon (Phase 1 diffusion-style) policies trained with
-train_diffusion.py — for the ROS deployment node, no Isaac Sim at runtime.
+"""Inference module for receding-horizon (sequence) policies trained with
+train_sequence.py — for the ROS deployment node, no Isaac Sim at runtime.
 
 What differs from FtrPolicyInferenceModule, and why each piece is here:
 
@@ -24,7 +24,7 @@ What differs from FtrPolicyInferenceModule, and why each piece is here:
   fr, rl, rr] previous action (FtrEnv.last_action), with v and w what was COMMANDED. Here
   that is the drive command the node passes in via set_drive_command() (the /cmd_vel
   auto_ride sends), and infer_action() returns it in the v, w slots of its 6-D action.
-* The diffusion configs run flipper_control_mode: position — the flipper outputs are
+* The sequence configs run flipper_control_mode: position — the flipper outputs are
   ABSOLUTE targets in [-1, 1] mapped onto the per-corner [low, high] limits, not the
   increments the PPO policies emit. flipper_joint_targets() does that map exactly as
   FtrEnv._pre_physics_step does and converts it to the ROS joint frame.
@@ -57,7 +57,7 @@ _FTR_TO_JOINT = np.array([-1.0, -1.0, 1.0, 1.0])
 
 
 class _MinimalChunkEnv:
-    """Env stub exposing what DiffusionPolicyConfig.create reads: the flattened chunk action
+    """Env stub exposing what SequencePolicyConfig.create reads: the flattened chunk action
     spec (T_p * A, as ActionChunkEnv declares it) and the per-frame observation."""
 
     def __init__(self, num_actions: int, prediction_horizon: int, device: torch.device, encoder_opts: dict,
@@ -75,7 +75,7 @@ class _MinimalChunkEnv:
         self.observations = [MarvRLFlatObservation(env=self, encoder_opts=encoder_opts)]
 
 
-class DiffusionPolicyInferenceModule(FtrPolicyInferenceModule):
+class SequencePolicyInferenceModule(FtrPolicyInferenceModule):
     """Same call signature as FtrPolicyInferenceModule.infer_action, one call per control tick.
 
     Only __init__ and the inference loop differ; _build_obs is inherited unchanged, which is
@@ -91,7 +91,7 @@ class DiffusionPolicyInferenceModule(FtrPolicyInferenceModule):
         device: str = "cpu",
         num_actions: int = 6,
     ):
-        self.logger = get_terminal_logger("DiffusionPolicyInferenceModule")
+        self.logger = get_terminal_logger("SequencePolicyInferenceModule")
         self.device = torch.device(device)
         self.cfg = OmegaConf.load(config_path)
         overrides = self.cfg.get("env_cfg_overrides", {}) or {}
@@ -166,7 +166,7 @@ class DiffusionPolicyInferenceModule(FtrPolicyInferenceModule):
         self.replanned = False  # True if the last infer_action call ran the network
 
         self.logger.info(
-            f"DiffusionPolicyInferenceModule ready — T_o={self.history_len} T_p={self.prediction_horizon} "
+            f"SequencePolicyInferenceModule ready — T_o={self.history_len} T_p={self.prediction_horizon} "
             f"T_a={self.execution_horizon}, head={policy_cfg.head}, flipper_control_mode={self.flipper_control_mode}, "
             f"flipper_only={self.flipper_only}{' (full action, v/w discarded)' if self.policy_full_action else ''}, "
             f"device={device}"

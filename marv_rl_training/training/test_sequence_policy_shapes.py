@@ -4,7 +4,7 @@ No Isaac Sim, no env — just the modules, plus a real GAE call, which is where 
 actually bite. Run:
 
     PYTHONPATH=src/flipper_training:src/FTR-Benchmark \
-        python -m marv_rl_training.training.test_diffusion_policy_shapes
+        python -m marv_rl_training.training.test_sequence_policy_shapes
 
 The case that matters: GAE evaluates the critic as ``vmap(value_net, (0,))`` over an
 ``[envs, time]`` tensordict, so the encoder sees two batch dims plus a vmap dim. A version
@@ -23,11 +23,11 @@ from torchrl.objectives.value import GAE
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from marv_rl_training.policies.diffusion_policy import (  # noqa: E402
+from marv_rl_training.policies.sequence_policy import (  # noqa: E402
     ChunkCriticNet,
     ChunkGaussianActorNet,
     ChunkMLPActorNet,
-    DiffusionPolicyConfig,
+    SequencePolicyConfig,
     ObsHistoryEncoder,
 )
 from rl_modules.marv_rl.marv_rl_cnn_flat_encoder import MarvRLCNNFlatEncoder  # noqa: E402
@@ -146,15 +146,15 @@ _common = dict(actor_optimizer_opts={"lr": 1e-4}, value_optimizer_opts={"lr": 1e
                value_mlp_opts=dict(num_hidden=2, hidden_dim=256, layernorm=True),
                prediction_horizon=T_P, history_len=T_O, down_dims=DOWN_DIMS)
 try:
-    w_mlp, groups_mlp, _ = DiffusionPolicyConfig(head="mlp", actor_mlp_opts=BASELINE_ACTOR_MLP, **_common).create(_StubEnv())
+    w_mlp, groups_mlp, _ = SequencePolicyConfig(head="mlp", actor_mlp_opts=BASELINE_ACTOR_MLP, **_common).create(_StubEnv())
     out_m = w_mlp.get_policy_operator()(TensorDict({"obs_history": torch.randn(3, T_O * OBS_DIM)}, batch_size=[3]))
-    check("DiffusionPolicyConfig(head='mlp') builds and samples an action of the right shape",
+    check("SequencePolicyConfig(head='mlp') builds and samples an action of the right shape",
           tuple(out_m["action"].shape) == (3, T_P * ACTION_DIM), str(tuple(out_m["action"].shape)))
 except Exception as e:  # noqa: BLE001
-    check("DiffusionPolicyConfig(head='mlp') builds", False, f"{type(e).__name__}: {e}")
+    check("SequencePolicyConfig(head='mlp') builds", False, f"{type(e).__name__}: {e}")
 for bad, label in ((dict(head="mlp"), "head='mlp' without actor_mlp_opts"), (dict(head="bogus"), "head='bogus'")):
     try:
-        DiffusionPolicyConfig(**bad, **_common).create(_StubEnv())
+        SequencePolicyConfig(**bad, **_common).create(_StubEnv())
         check(f"config rejects {label}", False, "it did not raise")
     except ValueError:
         check(f"config rejects {label}", True)

@@ -3,7 +3,7 @@
 The recordings (flipper_eval_marv hfcil_recorder, see paper_repos/HFC-IL-data-collection.md)
 store a 24-D summary per 10 Hz tick -- 15 terrain bands, 4 raw flipper joint angles, roll,
 roll rate, pitch, forward velocity, reset flag -- plus the operator's state label. The
-diffusion policy observes the full marv_rl vector (945 heightmap + 15 state + prev action),
+sequence policy observes the full marv_rl vector (945 heightmap + 15 state + prev action),
 which is rebuilt here as closely as the summary allows:
 
   heightmap   band i (0 = front) spread over rows 3i..3i+2 and all 21 columns; both the bands
