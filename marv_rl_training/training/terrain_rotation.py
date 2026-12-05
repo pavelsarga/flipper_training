@@ -55,12 +55,19 @@ import re
 import subprocess
 import sys
 import time
+from marv_rl_training.training.terrain_assets import terrain_assets_dir
 from pathlib import Path
 
 ROTATE_EXIT_CODE = 76
 WS_ROOT = Path(__file__).resolve().parents[4]
 GEN_ROOT = WS_ROOT / "src" / "FTR-Bench-terrain-gen"
-ASSET_DIR = WS_ROOT / "src" / "FTR-Benchmark" / "ftr_envs" / "assets" / "terrain"
+def _asset_dir() -> Path:
+    """Where generated courses live: ``$FTR_TERRAIN_DIR`` (the shared generated-course tree,
+    see terrain_assets.terrain_assets_dir) when set, else the package's assets tree."""
+    d = terrain_assets_dir()
+    return d if d is not None else WS_ROOT / "src" / "FTR-Benchmark" / "ftr_envs" / "assets" / "terrain"
+
+
 _KNOWN = {"prefix", "pregen_fraction", "min_frames", "max_frames", "keep", "generator_args", "seed", "in_process", "llm"}
 
 
@@ -161,7 +168,7 @@ class TerrainRotation:
         self.env.write_spawn_snapshot(stats, extra={"course": self.terrain})
         cmd = [sys.executable, "-m", "ftr_terrain_gen.rotation",
                "--rotation-dir", str(self.state_dir), "--index", str(self.index + 1), "--prefix", self.prefix,
-               "--output-dir", str(ASSET_DIR), "--keep", str(self.keep), "--seed", str(self.seed)]
+               "--output-dir", str(_asset_dir()), "--keep", str(self.keep), "--seed", str(self.seed)]
         if self.index >= 0:
             cmd += ["--stats", str(stats)]
         if self.dr_spec:
