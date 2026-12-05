@@ -755,8 +755,12 @@ if __name__ == "__main__":
         accel_path.unlink(missing_ok=True)  # remove stale/corrupted file from a previous run
         ftr_gym_env.unwrapped.cfg.log_raw_accel_path = str(accel_path)
 
-    averaged = run_eval(
-        raw_cfg, ftr_gym_env,
+    # A CUDA OOM inside the eval used to leave the process alive (Isaac's shutdown deadlocks),
+    # so the trainer waited the full 1 h timeout before killing it. Exit at once instead: the
+    # trainer treats a missing results.json as a failed validation in seconds, not an hour.
+    try:
+        averaged = run_eval(
+            raw_cfg, ftr_gym_env,
         max_steps=max_steps,
         repeats=args.repeats,
         plot_heightmap=args.plot_heightmap,
@@ -770,7 +774,11 @@ if __name__ == "__main__":
         print_actions=args.print_actions,
         tile_sweep=args.tile_sweep,
         save_trajectories=args.save_trajectories,
-    )
+        )
+    except torch.OutOfMemoryError as exc:
+        print(f"[eval_sequence] CUDA out of memory: {exc}. Exiting immediately (no results.json).", flush=True)
+        sys.stdout.flush(); sys.stderr.flush()
+        os._exit(1)
     if args.results_json:
         import json
         Path(args.results_json).parent.mkdir(parents=True, exist_ok=True)

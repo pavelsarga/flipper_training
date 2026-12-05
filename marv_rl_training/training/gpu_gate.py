@@ -29,6 +29,8 @@ from pathlib import Path
 
 DEFAULT_VAL_MIB = 10240   # ~9.5 GB seen on the rotation runs; used until a peak is measured
 DEFAULT_MARGIN_MIB = 1536  # headroom for fragmentation and transient allocations
+DEFAULT_TRAIN_GROWTH_MIB = 2560  # the training process keeps allocating after the sample was taken
+                                 # (measured: 28.3 GiB at launch -> 30.1 GiB during the overlap)
 
 
 def parse_compute_apps(text: str) -> dict[int, int]:
@@ -63,10 +65,12 @@ def _run(args: list[str]) -> str | None:
 
 class GpuGate:
     def __init__(self, state_path: Path | None = None, *, gpu_index: int = 0,
-                 margin_mib: int = DEFAULT_MARGIN_MIB, default_val_mib: int = DEFAULT_VAL_MIB):
+                 margin_mib: int = DEFAULT_MARGIN_MIB, default_val_mib: int = DEFAULT_VAL_MIB,
+                 train_growth_mib: int = DEFAULT_TRAIN_GROWTH_MIB):
         self.state_path = Path(state_path) if state_path else None
         self.gpu_index = int(gpu_index)
         self.margin_mib = int(margin_mib)
+        self.train_growth_mib = int(train_growth_mib)
         self.train_peak_mib = 0
         self.val_peak_mib = 0
         self.val_estimate_mib = default_val_mib
@@ -114,20 +118,28 @@ class GpuGate:
         if mib is not None and mib > self.val_peak_mib:
             self.val_peak_mib = mib
 
-    def finish_val(self) -> None:
-        """A validation has finished: its observed peak becomes the next estimate (never below
-        a small floor, so one unusually quiet sample cannot make the gate optimistic)."""
-        if self.val_peak_mib > 0:
+    def finish_val(self, ok: bool = True) -> None:
+        """A validation has finished. Only a *successful* one may update the estimate: a
+        validation that OOMed or was killed never reports its real footprint (its samples are
+        partial), so adopting them made the gate MORE optimistic after every failure — the
+        exact loop that produced the 2026-12-05 OOM chain. A failed validation keeps the
+        current estimate; the measured peak of a successful one becomes it (never below a
+        small floor, so one unusually quiet sample cannot make the gate optimistic either)."""
+        if ok and self.val_peak_mib > 0:
             self.val_estimate_mib = max(int(self.val_peak_mib), 4096)
             self._save()
         self.val_peak_mib = 0
 
     # -- decision -------------------------------------------------------------------------
-    def can_overlap(self, train_pid: int) -> bool:
+    def can_overlap(self, train_pid: int, total_mib: int | None = None) -> bool:
+        """``total_mib`` is the *usable* capacity — pass ``torch.cuda.mem_get_info()[1] >> 20``,
+        NOT the nvidia-smi figure: on the A100-40GB nvidia-smi says 40960 MiB while PyTorch can
+        only address 39.38 GiB (40326 MiB); the 634 MiB gap alone flipped real OOMs into
+        "overlap OK". Falls back to nvidia-smi when not given."""
         self.observe_train(train_pid)
-        total = self.gpu_total_mib()
-        need = self.train_peak_mib + self.val_estimate_mib + self.margin_mib
+        total = total_mib if total_mib is not None else self.gpu_total_mib()
+        need = self.train_peak_mib + self.train_growth_mib + self.val_estimate_mib + self.margin_mib
         ok = total is not None and self.train_peak_mib > 0 and need <= total
         self.decisions.append({"overlap": ok, "train_mib": self.train_peak_mib,
-                               "val_mib": self.val_estimate_mib, "total_mib": total})
+                               "val_mib": self.val_estimate_mib, "total_mib": total, "need_mib": need})
         return ok

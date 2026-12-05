@@ -1569,7 +1569,9 @@ class FtrSequenceTrainer:
                           ("physx_agg_pairs_pow", "--physx_agg_pairs_pow")):
             if cfg.get(key) is not None:
                 cmd += [flag, str(cfg[key])]
-        overlap = self._gpu_gate.can_overlap(os.getpid())
+        # PyTorch's usable capacity, not nvidia-smi's marketing total (see can_overlap)
+        _free_b, _total_b = torch.cuda.mem_get_info()
+        overlap = self._gpu_gate.can_overlap(os.getpid(), total_mib=_total_b >> 20)
         if overlap:
             self.term_logger.info(
                 f"GPU gate: overlap OK (training {self._gpu_gate.train_peak_mib} MiB, validation estimate "
@@ -1608,6 +1610,7 @@ class FtrSequenceTrainer:
                 deadline = time.monotonic() + max(remaining, 0)
                 while self._val_proc.poll() is None:
                     self._gpu_gate.observe_val(self._val_proc.pid)
+                    self._gpu_gate.observe_train(os.getpid())  # training keeps growing during the overlap
                     if time.monotonic() >= deadline:
                         raise subprocess.TimeoutExpired(self._val_proc.args, max(remaining, 0))
                     time.sleep(min(30.0, max(deadline - time.monotonic(), 0.0)) or 0.01)
@@ -1618,8 +1621,10 @@ class FtrSequenceTrainer:
         self._gpu_gate.observe_val(self._val_proc.pid)  # last sample before the process exits
         proc, self._val_proc = self._val_proc, None
         meta["log_f"].close()
-        self._gpu_gate.finish_val()
         res_path = meta["out_dir"] / "results.json"
+        # only a validation that produced results may update the gate's footprint estimate:
+        # one that OOMed or timed out reports partial samples (see GpuGate.finish_val)
+        self._gpu_gate.finish_val(ok=res_path.exists())
         if not res_path.exists():
             self.term_logger.warning(
                 f"Validation eval of frame {meta['frames']} produced no results (exit {proc.returncode}) — see {meta['out_dir'] / 'eval.log'}"
